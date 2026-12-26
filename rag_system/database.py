@@ -12,6 +12,12 @@ from typing import Iterator
 from rag_system.auth import hash_password, verify_password
 
 
+CHUNK_QUERY = """
+    SELECT c.id,c.document_id,c.ordinal,c.content,c.vector,c.page_number,d.filename,d.sha256
+    FROM chunks c JOIN documents d ON d.id=c.document_id ORDER BY c.id
+"""
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -90,6 +96,11 @@ class Database:
                     log_id INTEGER PRIMARY KEY REFERENCES question_logs(id) ON DELETE CASCADE,
                     snapshot TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS knowledge_index_state (
+                    id INTEGER PRIMARY KEY CHECK(id = 1),
+                    revision INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO knowledge_index_state(id, revision) VALUES (1, 0);
                 CREATE INDEX IF NOT EXISTS idx_logs_owner_session
                     ON question_logs(user_id, session_id, id);
                 CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
@@ -164,10 +175,25 @@ class Database:
     def add_document(self, doc_id: str, filename: str, path: Path, sha256: str,
                      uploader_id: int, chunks: list[tuple[str, bytes, int | None]]) -> None:
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM documents WHERE sha256=?", (sha256,)).fetchone():
+                raise ValueError("该文件已在知识库中")
+            self._check_vector_width(db, chunks, doc_id)
             db.execute("INSERT INTO documents(id,filename,stored_path,sha256,uploaded_by,created_at,chunk_count) VALUES(?,?,?,?,?,?,?)",
                        (doc_id, filename, str(path), sha256, uploader_id, utc_now(), len(chunks)))
             db.executemany("INSERT INTO chunks(document_id,ordinal,content,vector,page_number) VALUES(?,?,?,?,?)",
                            [(doc_id, i, content, vector, page) for i, (content, vector, page) in enumerate(chunks)])
+            db.execute("UPDATE knowledge_index_state SET revision=revision+1 WHERE id=1")
+
+    @staticmethod
+    def _check_vector_width(db, chunks, doc_id: str) -> None:
+        sizes = {len(vector) for _, vector, _ in chunks}
+        if len(sizes) != 1 or 0 in sizes:
+            raise ValueError("新文档的向量数量为空或维度不一致")
+        existing = db.execute("SELECT length(vector) FROM chunks WHERE document_id != ? LIMIT 1",
+                              (doc_id,)).fetchone()
+        if existing and existing[0] not in sizes:
+            raise ValueError("新向量与知识库维度不同，请检查嵌入模型配置")
 
     def documents(self) -> list[dict]:
         with self.connect() as db:
@@ -187,10 +213,7 @@ class Database:
                 raise ValueError("新版内容与当前版本相同")
             if db.execute("SELECT 1 FROM documents WHERE sha256=?", (digest,)).fetchone():
                 raise ValueError("新版内容已作为其他文档入库")
-            dimension = db.execute("SELECT length(vector) FROM chunks WHERE document_id != ? LIMIT 1",
-                                   (doc_id,)).fetchone()
-            if dimension and any(len(vector) != dimension[0] for _, vector, _ in chunks):
-                raise ValueError("新向量与知识库维度不同")
+            self._check_vector_width(db, chunks, doc_id)
             now = utc_now()
             db.execute("UPDATE documents SET filename=?, stored_path=?, sha256=?, uploaded_by=?, created_at=?, chunk_count=? WHERE id=?",
                        (filename, str(path), digest, uploader_id, now, len(chunks), doc_id))
@@ -203,6 +226,7 @@ class Database:
                 "INSERT INTO knowledge_releases(system_version,published_by,published_at,previous_document,manifest) VALUES(?,?,?,?,?)",
                 (system_version, uploader_id, now, json.dumps(dict(old), ensure_ascii=False),
                  json.dumps(manifest, ensure_ascii=False)))
+            db.execute("UPDATE knowledge_index_state SET revision=revision+1 WHERE id=1")
             return cursor.lastrowid
 
     def knowledge_releases(self, limit: int = 100) -> list[dict]:
@@ -215,18 +239,24 @@ class Database:
 
     def delete_document(self, doc_id: str) -> str | None:
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
             if not row:
                 return None
             db.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+            db.execute("UPDATE knowledge_index_state SET revision=revision+1 WHERE id=1")
             return row["stored_path"]
 
     def all_chunks(self) -> list[dict]:
         with self.connect() as db:
-            return [dict(row) for row in db.execute("""
-                SELECT c.id,c.document_id,c.ordinal,c.content,c.vector,c.page_number,d.filename,d.sha256
-                FROM chunks c JOIN documents d ON d.id=c.document_id ORDER BY c.id
-            """)]
+            return [dict(row) for row in db.execute(CHUNK_QUERY)]
+
+    def index_snapshot(self, known_revision: int | None) -> tuple[int, list[dict] | None]:
+        with self.connect() as db:
+            db.execute("BEGIN")
+            revision = db.execute("SELECT revision FROM knowledge_index_state WHERE id=1").fetchone()[0]
+            chunks = None if revision == known_revision else [dict(row) for row in db.execute(CHUNK_QUERY)]
+            return revision, chunks
 
     def log_question(self, user_id: int, session_id: str, question: str, answer: str,
                      latency_ms: int, chunk_ids: list[int], sources: list[dict] | None = None) -> None:

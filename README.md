@@ -8,6 +8,12 @@
 
 管理员可导入模拟资料、上传或删除文档、安全替换并查看发布记录、管理账号及导出问答日志。普通用户可提问、打开历史会话并核对回答当时的引用。SQLite 保存账号、文档元数据、文本块、向量、会话及引用快照，原文件默认位于 `data/documents`。模型 API 会接收文档片段、问题和上下文，演示请使用公开或模拟资料。
 
+### 查找原文
+
+在「查找原文」标签页输入关键词，例如「住宿报销」。可在全部资料或指定文档内查找。结果会突出相关原句，并显示文件名、片段编号、版本指纹和可用的 PDF 页码。此入口在本机搜索已入库资料，断网时也可用。
+
+启动后首次检索会加载索引。添加、替换或删除资料成功后，下次检索将加载新的版本。文档入库使用云端嵌入服务，支持 TXT、Markdown、PDF 和 DOCX。纯文本支持 UTF-8、带标记的 UTF-16 和 GB18030。DOCX 按正文顺序读取段落和表格。
+
 ### 账号管理与验收
 
 - 在管理员控制台的「用户管理」中选择普通账号，可停用、恢复或设置至少 10 个字符的新密码。该界面不修改管理员账号。
@@ -31,7 +37,26 @@ python app.py
 - 验收恢复库时，用原账号登录，核对新问答、历史引用和发布记录。关闭恢复版应用后，在该终端还原原本的 `RAG_DATA_DIR`（原先未设置时执行 `Remove-Item Env:RAG_DATA_DIR`），再启动日常使用的库。
 - 运行 `python -X utf8 evaluation/check_backup_restore.py` 可复现隔离验收，无需百炼。
 
-导入模拟资料后，执行 `python evaluation/run_evaluation.py` 比较向量、BM25、混合和混合加重排序。添加 `--generate` 可测回答关键词命中、引用编号有效性和拒答。结果默认保存在 `data/evaluation_results.json`，关键词与引用编号指标需要结合人工核对判断答案是否忠实于原文。
+### 复现评测
+
+内置 55 题使用仓库里的模拟资料。以下命令使用固定语料，线上运行在独立临时库建索引。
+
+```powershell
+python -X utf8 evaluation/run_evaluation.py --demo-corpus --modes bm25 --output data/evaluation/demo-bm25.json
+python -X utf8 evaluation/run_evaluation.py --demo-corpus --generate --output data/evaluation/demo-cloud.json
+```
+
+第一条命令只做离线 BM25 检索。第二条需要配置百炼，比较向量、BM25、混合检索及混合加余弦重排序，并统计答复关键词、拒答及引用。报告记录题集和资料指纹、模型配置、证据覆盖及耗时。引用证据覆盖按实际引用的片段是否包含标注条款计算，结论与条款的支持关系仍需人工核对。直接运行 `python evaluation/run_evaluation.py` 可评测当前知识库。
+
+独立检索评测可使用 RGB 作者发布的中文 `zh_refine.json`。下载文件到本项目的 `data/rgb-zh-refine.json` 后运行以下命令。数据许可为 CC BY-NC-SA 4.0。 [RGB 数据与许可](https://github.com/chen700564/RGB) · [论文](https://doi.org/10.1609/AAAI.V38I16.29728)
+
+```powershell
+python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --output data/evaluation/rgb-bm25.json
+```
+
+脚本对每题自带的相关与不相关段落做排序，统计 Top-1、Top-5 命中率及证据召回率。报告采用固定候选池，不能用于推断全库检索或正式 RGB 生成成绩。
+
+每次关键改动、排错及实测数据见 [研发记录](evaluation/development-log.md)。
 
 <details>
 <summary>历史归档：原预览版文档（不适用于上面的 app.py）</summary>

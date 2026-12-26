@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import uuid
 from html import escape
-import re
 from pathlib import Path
 
 import gradio as gr
 
 from rag_system.config import settings
-from rag_system.database import Database
+from rag_system.retrieval import tokenize
 from rag_system.service import KnowledgeService
 
 service = KnowledgeService()
@@ -49,20 +49,24 @@ def logout():
     return (None, gr.update(visible=True), gr.update(visible=False),
             gr.update(visible=False), "尚未登录", [], "", "", "", "", uuid.uuid4().hex,
             [], gr.update(choices=[], value=None), gr.update(choices=[], value=None),
-            "", "", gr.update(choices=[], value=None), "", "")
+            "", "", gr.update(choices=[], value=None), "", "",
+            "", gr.update(choices=[("全部资料", "")], value=""), "")
+
+
+def markdown_text(text: str) -> str:
+    return re.sub(r"([\\`*_\[\]~|])", r"\\\1", escape(text))
 
 
 def highlight_evidence(content: str, answer: str, question: str) -> str:
     sentences = [s.strip() for s in re.findall(r"[^。！？；\n]+[。！？；]?", content) if s.strip()]
     if not sentences:
-        return escape(content)
+        return markdown_text(content)
 
     def compact(value):
         return re.sub(r"\s+", "", value).casefold()
 
     terms = re.findall(r"\d+(?:\.\d+)?\s*(?:元|天|小时|分钟|个月|学时|MB|GB|%)|[A-Za-z][A-Za-z0-9-]{2,}", answer)
     terms = list(dict.fromkeys(compact(term) for term in terms))
-    from rag_system.retrieval import tokenize
     query_terms = set(tokenize(question))
     best = max(sentences, key=lambda sentence: (
         sum(term in compact(sentence) for term in terms),
@@ -77,12 +81,12 @@ def highlight_evidence(content: str, answer: str, question: str) -> str:
     if matches:
         pattern = "|".join(re.escape(match) for match in sorted(set(matches), key=len, reverse=True))
         pieces = re.split(f"({pattern})", best)
-        highlighted = "".join(f"**{escape(piece)}**" if i % 2 else escape(piece)
+        highlighted = "".join(f"**{markdown_text(piece)}**" if i % 2 else markdown_text(piece)
                               for i, piece in enumerate(pieces))
     else:
-        highlighted = f"**{escape(best)}**"
+        highlighted = f"**{markdown_text(best)}**"
     before, _, after = content.partition(best)
-    return escape(before) + highlighted + escape(after)
+    return markdown_text(before) + highlighted + markdown_text(after)
 
 
 def render_sources(sources: list[dict] | None, answer: str, question: str) -> str:
@@ -107,7 +111,7 @@ def render_sources(sources: list[dict] | None, answer: str, question: str) -> st
         status = ("当前资料" if digest in active else "历史快照 · 原版本当前不在库")
         if not digest:
             status = "版本状态未知"
-        lines.append(f"**[{i}] {escape(source['filename'])}{page}{metric}**{version} · {status}\n\n{quote}")
+        lines.append(f"**[{i}] {markdown_text(source['filename'])}{page}{metric}**{version} · {status}\n\n{quote}")
     return "\n\n".join(lines)
 
 
@@ -330,7 +334,38 @@ def export_logs(user: dict):
 def library(user):
     current_user(user)
     docs = service.db.documents()
-    return "\n".join(f"- {escape(d['filename'])} · {d['chunk_count']} 个片段" for d in docs) or "知识库暂无资料。"
+    return "\n".join(f"- {markdown_text(d['filename'])} · {d['chunk_count']} 个片段" for d in docs) or "知识库暂无资料。"
+
+
+def search_document_choices(user: dict, selected: str = ""):
+    current_user(user)
+    documents = service.db.documents()
+    choices = [("全部资料", "")] + [
+        (f"{doc['filename']} · {doc['sha256'][:8]}", doc["id"]) for doc in documents
+    ]
+    return gr.update(choices=choices, value=selected if selected in {key for _, key in choices} else "")
+
+
+def find_document_passages(query: str, selected: str | None, user: dict) -> str:
+    current_user(user)
+    query = (query or "").strip()
+    if len(query) > 300:
+        raise gr.Error("关键词最多 300 个字符。")
+    if not tokenize(query):
+        return "请输入要查找的关键词，例如「住宿报销」或「试用期」。"
+    results = service.search_documents(query, selected or None)
+    if not results:
+        return "当前范围未找到匹配片段。可更换关键词或刷新资料范围。"
+    passages = []
+    for source in results:
+        filename = markdown_text(source["filename"])
+        location = f"第 {source['ordinal'] + 1} 个片段"
+        if source["page_number"] is not None:
+            location = f"第 {source['page_number']} 页 · {location}"
+        excerpt = highlight_evidence(source["content"], "", query)
+        quote = "\n".join("> " + line for line in excerpt.splitlines())
+        passages.append(f"**{filename}** · {location} · 版本 `{source['sha256'][:8]}`\n\n{quote}")
+    return "\n\n---\n\n".join(passages)
 
 
 WORKSPACE_CSS = """
@@ -342,6 +377,7 @@ WORKSPACE_CSS = """
     border-radius: 20px; background: var(--background-fill-primary);
 }
 #library-list, #evidence-list { max-height: 520px; overflow-y: auto; overflow-wrap: anywhere; }
+#search-results { overflow-wrap: anywhere; }
 #evidence-list blockquote { padding: 12px; border-radius: 8px; background: var(--background-fill-secondary); }
 #evidence-list p { margin-bottom: 10px; }
 #login-card { max-width: 440px; margin: 24px auto; }
@@ -365,27 +401,37 @@ with gr.Blocks(title="企业知识库问答演示系统") as demo:
         with gr.Row():
             gr.Markdown("## 知识问答")
             logout_btn = gr.Button("退出登录", scale=0)
-        with gr.Row(elem_id="workspace-grid"):
-            with gr.Column(scale=1, min_width=185):
-                with gr.Accordion("我的会话", open=False):
-                    session_choice = gr.Radio(label="选择会话", show_label=False,
-                                              choices=[], elem_id="session-choice")
-                gr.Markdown("### 知识库资料")
-                library_list = gr.Markdown(elem_id="library-list")
-                library_refresh = gr.Button("刷新资料", size="sm")
-            with gr.Column(scale=3, min_width=340):
-                chatbot = gr.Chatbot(label="对话", height=440)
-                question = gr.Textbox(label="问题", placeholder="例如：员工申请年假需要提前多久？", lines=2)
-                with gr.Row():
-                    ask_btn = gr.Button("提问", variant="primary")
-                    clear_btn = gr.Button("新建会话")
-                answer_stats = gr.Markdown()
-            with gr.Column(scale=2, min_width=260):
-                gr.Markdown("### 引用原文")
-                with gr.Accordion("选择回答轮次", open=False):
-                    evidence_choice = gr.Radio(label="选择回答轮次", show_label=False,
-                                               choices=[], elem_id="evidence-choice")
-                references = gr.Markdown("回答来源将在此展示。", elem_id="evidence-list")
+        with gr.Tab("对话问答"):
+            with gr.Row(elem_id="workspace-grid"):
+                with gr.Column(scale=1, min_width=185):
+                    with gr.Accordion("我的会话", open=False):
+                        session_choice = gr.Radio(label="选择会话", show_label=False,
+                                                  choices=[], elem_id="session-choice")
+                    gr.Markdown("### 知识库资料")
+                    library_list = gr.Markdown(elem_id="library-list")
+                    library_refresh = gr.Button("刷新资料", size="sm")
+                with gr.Column(scale=3, min_width=340):
+                    chatbot = gr.Chatbot(label="对话", height=440)
+                    question = gr.Textbox(label="问题", placeholder="例如：员工申请年假需要提前多久？", lines=2)
+                    with gr.Row():
+                        ask_btn = gr.Button("提问", variant="primary")
+                        clear_btn = gr.Button("新建会话")
+                    answer_stats = gr.Markdown()
+                with gr.Column(scale=2, min_width=260):
+                    gr.Markdown("### 引用原文")
+                    with gr.Accordion("选择回答轮次", open=False):
+                        evidence_choice = gr.Radio(label="选择回答轮次", show_label=False,
+                                                   choices=[], elem_id="evidence-choice")
+                    references = gr.Markdown("回答来源将在此展示。", elem_id="evidence-list")
+        with gr.Tab("查找原文") as search_tab:
+            gr.Markdown("按关键词直接查阅当前资料的原文片段。已入库资料可在本页离线检索。")
+            with gr.Row():
+                search_query = gr.Textbox(label="关键词", placeholder="例如：住宿报销、试用期")
+                search_scope = gr.Dropdown(label="资料范围", choices=[("全部资料", "")], value="")
+            with gr.Row():
+                search_btn = gr.Button("查找原文", variant="primary")
+                refresh_search_btn = gr.Button("刷新资料范围")
+            search_results = gr.Markdown(elem_id="search-results")
 
     with gr.Group(visible=False) as admin_panel:
         gr.Markdown("## 管理员控制台")
@@ -442,10 +488,18 @@ with gr.Blocks(title="企业知识库问答演示系统") as demo:
     login_event.success(session_choices, user_state, session_choice)
     library_refresh.click(library, user_state, library_list)
     logout_btn.click(logout, outputs=[user_state, login_group, workspace, admin_panel, login_status,
-                                      chatbot, answer_stats, references, question, password, session_state,
-                                      evidence_history, evidence_choice, session_choice, new_password,
-                                      reset_password_input, account_to_manage, user_message, user_table],
-                     concurrency_id="chat-actions")
+                                     chatbot, answer_stats, references, question, password, session_state,
+                                     evidence_history, evidence_choice, session_choice, new_password,
+                                     reset_password_input, account_to_manage, user_message, user_table,
+                                     search_query, search_scope, search_results], concurrency_id="chat-actions")
+    search_inputs = [search_query, search_scope, user_state]
+    search_btn.click(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
+    search_query.submit(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
+    search_tab.select(search_document_choices, [user_state, search_scope], search_scope,
+                      concurrency_id="chat-actions")
+    refresh_search_btn.click(search_document_choices, [user_state, search_scope], search_scope,
+                             concurrency_id="chat-actions").success(lambda: "", outputs=search_results)
+    search_scope.input(lambda: "", outputs=search_results, concurrency_id="chat-actions")
     ask_inputs = [question, user_state, session_state]
     ask_outputs = [chatbot, references, answer_stats, evidence_history, evidence_choice]
     ask_btn.click(ask, ask_inputs, [*ask_outputs, session_choice], concurrency_id="chat-actions").success(

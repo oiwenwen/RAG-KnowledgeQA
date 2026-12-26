@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import re
 import shutil
+from threading import Lock
 import time
 import uuid
 from pathlib import Path
@@ -17,15 +19,18 @@ from rag_system.providers import DashScopeProvider, ModelProvider
 from rag_system.retrieval import RetrievalEngine, tokenize
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.2.0"
+SYSTEM_VERSION = "0.3.0"
 
 
 class KnowledgeService:
     def __init__(self, provider: ModelProvider | None = None, database: Database | None = None):
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        settings.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.db = database or Database(settings.db_path)
+        self.uploads_dir = self.db.path.resolve().parent / "documents"
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self._provider = provider
+        self._index_lock = Lock()
+        self._index_revision = None
+        self._index = RetrievalEngine([])
 
     @property
     def provider(self) -> ModelProvider:
@@ -40,36 +45,45 @@ class KnowledgeService:
             value = np.asarray(vector, dtype=np.float32)
             norm = float(np.linalg.norm(value))
             if value.ndim != 1 or not norm or not np.isfinite(norm):
-                raise ValueError("Embedding 服务返回了零向量")
+                raise ValueError("Embedding 服务返回了无效或零向量")
             output.append((value / norm).astype(np.float32).tobytes())
         return output
 
-    def add_document(self, source: str | Path, uploader_id: int) -> str:
-        source = Path(source)
-        if source.stat().st_size > settings.max_upload_mb * 1024 * 1024:
+    @contextmanager
+    def _stage_upload(self, source: Path):
+        max_size = settings.max_upload_mb * 1024 * 1024
+        if source.stat().st_size > max_size:
             raise ValueError(f"文件超过 {settings.max_upload_mb} MB 限制")
-        parsed = parse_document(source)
-        sha = hashlib.sha256(source.read_bytes()).hexdigest()
-        with self.db.connect() as conn:
-            if conn.execute("SELECT 1 FROM documents WHERE sha256=?", (sha,)).fetchone():
-                raise ValueError("该文件已在知识库中")
-        texts = [text for text, _ in parsed]
-        vectors = self._normalize(self.provider.embed_documents(texts))
-        if len(vectors) != len(parsed):
-            raise ValueError("Embedding 返回数量与文本块数量不一致")
-        doc_id = uuid.uuid4().hex
-        safe_name = re.sub(r"[^\w.\-\u4e00-\u9fff]", "_", source.name)[:150]
-        destination = settings.uploads_dir / f"{doc_id}_{safe_name}"
-        shutil.copy2(source, destination)
+        destination = self.uploads_dir / (uuid.uuid4().hex + source.suffix.lower())
         try:
-            self.db.add_document(
-                doc_id, source.name, destination, sha, uploader_id,
-                [(text, vector, page) for (text, page), vector in zip(parsed, vectors)],
-            )
+            shutil.copyfile(source, destination)
+            if destination.stat().st_size > max_size:
+                raise ValueError(f"文件超过 {settings.max_upload_mb} MB 限制")
+            with destination.open("rb") as upload:
+                digest = hashlib.file_digest(upload, "sha256").hexdigest()
+            yield destination, digest
         except Exception:
             destination.unlink(missing_ok=True)
             raise
-        return f"已加入「{source.name}」，生成 {len(parsed)} 个文本块。"
+
+    def _embed_chunks(self, path: Path) -> list[tuple[str, bytes, int | None]]:
+        parsed = parse_document(path)
+        vectors = self._normalize(self.provider.embed_documents([text for text, _ in parsed]))
+        if len(vectors) != len(parsed):
+            raise ValueError("Embedding 返回数量与文本块数量不一致")
+        return [(text, vector, page) for (text, page), vector in zip(parsed, vectors)]
+
+    def add_document(self, source: str | Path, uploader_id: int) -> str:
+        source = Path(source)
+        with self._stage_upload(source) as (destination, digest):
+            with self.db.connect() as conn:
+                if conn.execute("SELECT 1 FROM documents WHERE sha256=?", (digest,)).fetchone():
+                    raise ValueError("该文件已在知识库中")
+            chunks = self._embed_chunks(destination)
+            self.db.add_document(
+                destination.stem, source.name, destination, digest, uploader_id, chunks,
+            )
+        return f"已加入「{source.name}」，生成 {len(chunks)} 个文本块。"
 
     def delete_document(self, doc_id: str) -> str:
         path = self.db.delete_document(doc_id)
@@ -80,48 +94,47 @@ class KnowledgeService:
 
     def replace_document(self, doc_id: str, source: str | Path, uploader_id: int) -> int:
         source = Path(source)
-        if source.stat().st_size > settings.max_upload_mb * 1024 * 1024:
-            raise ValueError(f"文件超过 {settings.max_upload_mb} MB 限制")
         with self.db.connect() as db:
             current = db.execute("SELECT sha256 FROM documents WHERE id=?", (doc_id,)).fetchone()
         if not current:
             raise ValueError("目标文档不存在")
-        destination = settings.uploads_dir / (uuid.uuid4().hex + source.suffix.lower())
-        try:
-            shutil.copyfile(source, destination)
-            parsed = parse_document(destination)
-            digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+        with self._stage_upload(source) as (destination, digest):
             if digest == current["sha256"]:
                 raise ValueError("新版内容与当前版本相同")
-            vectors = self._normalize(self.provider.embed_documents([text for text, _ in parsed]))
-            if len(vectors) != len(parsed) or len({len(vector) for vector in vectors}) != 1:
-                raise ValueError("Embedding 返回数量或维度不一致")
             return self.db.replace_document(
                 doc_id, current["sha256"], source.name, destination, digest, uploader_id,
-                [(text, vector, page) for (text, page), vector in zip(parsed, vectors)],
-                SYSTEM_VERSION,
+                self._embed_chunks(destination), SYSTEM_VERSION,
             )
-        except Exception:
-            destination.unlink(missing_ok=True)
-            raise
+
+    def retrieval_engine(self) -> RetrievalEngine:
+        with self._index_lock:
+            revision, chunks = self.db.index_snapshot(self._index_revision)
+            if chunks is not None:
+                self._index = RetrievalEngine(chunks)
+                self._index_revision = revision
+            return self._index
+
+    def search_documents(self, query: str, document_id: str | None = None, *, limit: int = 8) -> list[dict]:
+        return self.retrieval_engine().search_documents(query, limit, document_id)
 
     def retrieve(self, query: str, *, mode: str = "hybrid", rerank: bool = True,
                  top_k: int | None = None, timings: dict | None = None) -> list[dict]:
         started = time.perf_counter()
-        chunks = self.db.all_chunks()
+        engine = self.retrieval_engine()
         if timings is not None:
             timings["load_chunks"] = (time.perf_counter() - started) * 1000
-        if not chunks:
+        if not engine.chunks:
             return []
+        q_vector = None
+        if mode != "bm25" or rerank:
+            started = time.perf_counter()
+            q_vector = self.provider.embed_query(query)
+            if timings is not None:
+                timings["query_embedding"] = (time.perf_counter() - started) * 1000
         started = time.perf_counter()
-        q_vector = self.provider.embed_query(query)
-        if timings is not None:
-            timings["query_embedding"] = (time.perf_counter() - started) * 1000
-        started = time.perf_counter()
-        engine = RetrievalEngine(chunks)
         results = engine.retrieve(query, q_vector, mode=mode, rerank=rerank,
-                               top_k=top_k or settings.top_k,
-                               threshold=settings.similarity_threshold)
+                                  top_k=settings.top_k if top_k is None else top_k,
+                                  threshold=settings.similarity_threshold)
         if timings is not None:
             timings["local_retrieval"] = (time.perf_counter() - started) * 1000
         return results
