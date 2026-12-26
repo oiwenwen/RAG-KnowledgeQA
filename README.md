@@ -58,7 +58,7 @@ python -X utf8 evaluation/run_evaluation.py --demo-corpus --modes bm25 --output 
 python -X utf8 evaluation/run_evaluation.py --demo-corpus --generate --output data/evaluation/demo-cloud.json
 ```
 
-第一条命令只做离线 BM25 检索。第二条需要配置百炼，比较向量、BM25、混合检索及混合加余弦重排序，并统计答复关键词、拒答及引用。报告记录题集和资料指纹、模型配置、证据覆盖及耗时。引用证据覆盖按实际引用的片段是否包含标注条款计算，结论与条款的支持关系仍需人工核对。直接运行 `python evaluation/run_evaluation.py` 可评测当前知识库。
+第一条命令只做离线 BM25 检索。第二条需要配置百炼，比较向量、BM25、混合检索、旧余弦重排及新混合重排，并统计答复关键词、拒答及引用。报告记录题集和资料指纹、模型配置、证据覆盖及耗时。引用证据覆盖按实际引用的片段是否包含标注条款计算，结论与条款的支持关系仍需人工核对。直接运行 `python evaluation/run_evaluation.py` 可评测当前知识库。
 
 独立检索评测可使用 RGB 作者发布的中文 `zh_refine.json`。下载文件到本项目的 `data/rgb-zh-refine.json` 后运行以下命令。数据许可为 CC BY-NC-SA 4.0。 [RGB 数据与许可](https://github.com/chen700564/RGB) · [论文](https://doi.org/10.1609/AAAI.V38I16.29728)
 
@@ -70,18 +70,21 @@ python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --output 
 
 ### 扩展企业资料对照实验
 
-原 55 题和三份演示资料保持独立。扩展评测额外加载 [53 份模拟企业资料](evaluation/enterprise/documents)，用仓储组 30 题调试、研发园组 30 题留出验证，再用原 55 题检查资料增多后的表现。普通界面的导入按钮不导入这些干扰资料。每次使用相同的切分、向量和题目比较排序方法。
+原 55 题和三份演示资料保持独立。扩展评测额外加载 [53 份模拟企业资料](evaluation/enterprise/documents)，包括仓储组 30 题、研发园组 30 题、跨文件挑战组 12 题与原有 55 题。普通界面的导入按钮仍只导入三份演示资料。运行下方第一条命令即可一次比较全部 127 题。也可将 `all` 换成 `dev`、`heldout`、`challenge` 或 `original` 单独检查一组。
 
 ```powershell
-python -X utf8 evaluation/run_evaluation.py --enterprise dev --cache-embeddings --output data/evaluation/dev.json
-python -X utf8 evaluation/run_evaluation.py --enterprise heldout --cache-embeddings --output data/evaluation/heldout.json
-python -X utf8 evaluation/run_evaluation.py --enterprise original --cache-embeddings --output data/evaluation/original.json
+python -X utf8 evaluation/run_evaluation.py --enterprise all --cache-embeddings --output data/evaluation/enterprise.json
 python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --compare-sample 30 --output data/evaluation/rgb30.json
+python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --compare-sample 30 --sample-offset 30 --output data/evaluation/rgb30-next.json
 ```
 
-- 前三条命令仅测检索。删除 `--cache-embeddings` 并加 `--modes bm25` 可离线运行。若要验证当前默认问答链路，将 `--cache-embeddings` 换为 `--generate`，会使用临时库并实际调用百炼嵌入和生成服务。生成只测默认策略，每题生成一次。
+- 三条命令仅测检索。第一条删除 `--cache-embeddings` 并加 `--modes bm25` 可离线运行。若要验证当前默认问答链路，将 `--cache-embeddings` 换为 `--generate`，会使用临时库并实际调用百炼嵌入和生成服务。生成只测当前应用策略，每题生成一次。
 - 带缓存或 RGB 抽样的命令首次会将对应问题及正文发送给百炼做嵌入，请仅使用公开或模拟数据。向量缓存位于 `data/evaluation/embeddings.sqlite3`，按端点、模型名与文本区分。模型同名升级时如需重新测量，先将缓存文件改名。缓存运行仅比较本地检索耗时。
 - RGB 对照按题号字符串的 SHA-256 升序取前 N 题，每题保持其原有候选池。原有离线命令不请求模型。指标口径与实测记录见 [扩展评测说明](evaluation/enterprise/README.md)。
+
+### 问答重排序与回退
+
+0.7.0 默认使用 `HYBRID_RERANKER=balanced`。在原有语义门槛之上，优先考虑有辨识度的关键词、完整型号和复合问题中的分句。引用显示原始语义相似度与匹配编号，综合排序分只用于决定顺序。旧引用快照仍可读。若需对照旧问答流程，在 `.env` 设置 `HYBRID_RERANKER=cosine` 后重启，改回 `balanced` 或移除该项即可恢复。无需重新入库。
 
 每次关键改动、排错及实测数据见 [研发记录](evaluation/development-log.md)。
 

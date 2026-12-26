@@ -49,8 +49,9 @@ def evaluate_case(record: dict, top_k: int) -> dict:
     return score(details, relevant, [candidates[i] for i, _ in ranking])
 
 
-def compare_sample(records, count, top_k):
-    sample = sorted(records, key=lambda r: hashlib.sha256(str(r["id"]).encode()).digest())[:count]
+def compare_sample(records, count, top_k, offset=0):
+    ordered = sorted(records, key=lambda r: hashlib.sha256(str(r["id"]).encode()).digest())
+    sample = ordered[offset:offset + count]
     pools = [(r["query"], *candidate_pool(r)) for r in sample]
     texts = list(dict.fromkeys(t for query, pool, _, meta in pools if "skipped" not in meta
                                for t in [query, *pool]))
@@ -86,11 +87,12 @@ def summarize(rows):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate BM25 against the labeled RGB Chinese candidate pools")
+    parser = argparse.ArgumentParser(description="Evaluate retrieval on labeled RGB Chinese candidate pools")
     parser.add_argument("input", type=Path, help="path to RGB data/zh_refine.json")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--compare-sample", type=int,
                         help="send N public RGB questions and their passages to the embedding API, reuse cache")
+    parser.add_argument("--sample-offset", type=int, default=0, help="skip this many records in the fixed hash order")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "rgb_retrieval_results.json")
     args = parser.parse_args()
     if args.top_k < 1:
@@ -103,16 +105,19 @@ def main() -> None:
             continue
         try:
             record = json.loads(line)
-            if not isinstance(record["query"], str) or not isinstance(record["positive"], list) or not isinstance(record["negative"], list):
+            if (not isinstance(record["query"], str) or not isinstance(record["positive"], list)
+                    or not isinstance(record["negative"], list)):
                 raise ValueError("expected a query string and two lists of passages")
             records.append(record)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             parser.error(f"Invalid RGB record on line {line_number}: {exc}")
-    if args.compare_sample is not None and not 1 <= args.compare_sample <= len(records):
-        parser.error("--compare-sample must be between 1 and the number of records")
+    if args.sample_offset < 0 or (args.sample_offset and not args.compare_sample):
+        parser.error("--sample-offset requires --compare-sample and a nonnegative offset")
+    if args.compare_sample is not None and not 1 <= args.compare_sample <= len(records) - args.sample_offset:
+        parser.error("sample must fit in the records left after --sample-offset")
     try:
         if args.compare_sample:
-            rows = compare_sample(records, args.compare_sample, args.top_k)
+            rows = compare_sample(records, args.compare_sample, args.top_k, args.sample_offset)
             summary = {mode: summarize(output) for mode, output in rows.items()}
         else:
             rows = [evaluate_case(r, args.top_k) for r in records]
@@ -128,7 +133,8 @@ def main() -> None:
         "summary": summary, "details": rows,
     }
     if args.compare_sample:
-        result.update(sample_size=args.compare_sample, selection="ascending SHA256 of UTF-8 string ID",
+        result.update(sample_size=args.compare_sample, sample_offset=args.sample_offset,
+                      selection="ascending SHA256 of UTF-8 string ID",
                       embedding_model=settings.embedding_model, similarity_threshold=settings.similarity_threshold)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -18,6 +18,7 @@ class Settings:
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "80"))
     top_k: int = int(os.getenv("RETRIEVAL_TOP_K", "5"))
     similarity_threshold: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.32"))
+    hybrid_reranker: str = os.getenv("HYBRID_RERANKER", "balanced").strip().lower()
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "30"))
 
     @property

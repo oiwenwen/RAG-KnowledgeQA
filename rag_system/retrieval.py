@@ -8,6 +8,27 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 
 
+# Keep suffixes distinct (PD710 != PD710C), but accept case and separator variations.
+_IDENTIFIER = re.compile(
+    r"(?<![a-zA-Z0-9])([a-zA-Z]{1,12})[ \t_-]*(\d{2,}[a-zA-Z0-9]*)"
+    r"(?:[ \t_-]+([a-zA-Z])(?![a-zA-Z0-9]))?(?![a-zA-Z0-9])"
+)
+
+
+def identifiers(text: str) -> list[str]:
+    return list(dict.fromkeys((a + b + c).upper() for a, b, c in _IDENTIFIER.findall(text)))
+
+
+def relative_scores(scores: dict[int, float], *, discount_common: bool = False) -> dict[int, float]:
+    """Limit full-query bonuses when many candidates match the same terms."""
+    positive = sorted((s for s in scores.values() if s > 0), reverse=True)
+    if not positive:
+        return {}
+    # A fixed fifth-place baseline, independent of the requested result count.
+    floor = positive[4] if discount_common and len(positive) >= 5 else 0.0
+    return {i: (s - floor) / positive[0] for i, s in scores.items() if s > floor}
+
+
 def tokenize(text: str) -> list[str]:
     """Split Chinese into characters and bigrams, and keep English words intact."""
     terms: list[str] = []
@@ -50,7 +71,10 @@ class RetrievalEngine:
         self.chunks = chunks
         self.keyword = KeywordIndex([row["content"] for row in chunks])
         self.document_chunks: dict[str, set[int]] = {}
+        self.code_chunks: dict[str, set[int]] = {}
         for index, chunk in enumerate(chunks):
+            for code in identifiers(chunk["content"]):
+                self.code_chunks.setdefault(code, set()).add(index)
             if "document_id" in chunk:
                 self.document_chunks.setdefault(chunk["document_id"], set()).add(index)
 
@@ -73,11 +97,46 @@ class RetrievalEngine:
         return [{**self.chunks[i], "bm25_score": float(score)}
                 for i, score in self.keyword.search(query, limit, allowed)]
 
+    def _add_lexical_signals(self, query: str, candidates: dict[int, dict], limit: int,
+                             allowed: set[int] | None) -> None:
+        """Supplement the two recall lists. No extra embedding or generation calls."""
+        lexical = relative_scores({i: r["bm25_score"] for i, r in candidates.items() if "bm25_score" in r},
+                                  discount_common=True)
+        for i, score in lexical.items():
+            candidates[i]["lexical_score"] = score
+
+        # An error code shared by many manuals carries less evidence than a unique model number.
+        for code in identifiers(query)[:8]:
+            matches = self.code_chunks.get(code, set())
+            if allowed is not None:
+                matches = matches & allowed
+            if len(matches) > limit:
+                continue
+            for i in sorted(matches):
+                row = candidates.setdefault(i, self.chunks[i].copy())
+                row.setdefault("matched_codes", []).append(code)
+                row["code_score"] = min(1.0, row.get("code_score", 0.0) + 1 / len(matches))
+
+        # Let a short follow-up clause compete even when the other clause dominates BM25.
+        parts = [p.strip() for p in re.split(r"[。？?！!；;]", query) if len(p.strip()) >= 4]
+        if len(parts) > 1:
+            for part in parts[:4]:
+                scores = relative_scores(dict(self.keyword.search(part, limit, allowed)))
+                for i, score in scores.items():
+                    row = candidates.setdefault(i, self.chunks[i].copy())
+                    row["clause_score"] = max(score, row.get("clause_score", 0.0))
+                    # A distinctive full-query leader also winning a separate clause is
+                    # stronger evidence than shared wording across a single topic.
+                    if score == 1.0 and row.get("bm25_rank") == 1 and row.get("lexical_score"):
+                        row["lexical_score"] = 1.0
+
     def retrieve(self, query: str, query_vector: list[float] | None, *, mode: str = "hybrid",
                  rerank: bool = True, top_k: int = 5, threshold: float = 0.35,
-                 document_ids: list[str] | None = None) -> list[dict]:
+                 document_ids: list[str] | None = None, reranker: str = "balanced") -> list[dict]:
         if mode not in {"bm25", "vector", "hybrid"} or top_k < 1:
             raise ValueError("检索模式无效或结果数量小于 1")
+        if reranker not in {"balanced", "cosine"}:
+            raise ValueError("HYBRID_RERANKER 必须为 balanced 或 cosine")
         allowed = None
         if document_ids is not None:
             allowed = set()
@@ -113,12 +172,17 @@ class RetrievalEngine:
             for rank, (score, idx) in enumerate(zip(scores[0], indexes[0]), 1):
                 candidates[int(idx)] = {**self.chunks[idx], "vector_score": float(score), "vector_rank": rank}
 
+        balanced = mode == "hybrid" and rerank and reranker == "balanced"
         if mode in {"bm25", "hybrid"}:
-            for rank, (idx, score) in enumerate(self.keyword.search(query, candidate_count, allowed), 1):
+            # Even top-1 needs a fifth lexical result, when available, to measure contrast.
+            lexical_limit = max(5, candidate_count) if balanced else candidate_count
+            for rank, (idx, score) in enumerate(self.keyword.search(query, lexical_limit, allowed), 1):
                 record = candidates.setdefault(idx, {**self.chunks[idx], "vector_score": None, "vector_rank": None})
                 record["bm25_score"] = float(score)
                 record["bm25_rank"] = rank
 
+        if balanced:
+            self._add_lexical_signals(query, candidates, lexical_limit, allowed)
         ranked = list(candidates)
         if mode == "hybrid":
             for item in candidates.values():
@@ -130,8 +194,13 @@ class RetrievalEngine:
         if rerank and ranked:
             similarities = matrix[ranked] @ q[0]
             for idx, score in zip(ranked, similarities):
-                candidates[idx]["rerank_score"] = float(score)
-            ranked = [idx for idx in ranked if candidates[idx]["rerank_score"] >= threshold]
+                row = candidates[idx]
+                row["cosine_score"] = float(score)
+                row["rerank_score"] = (float(score) + 0.20 * row.get("lexical_score", 0.0)
+                                       + 0.45 * row.get("code_score", 0.0)
+                                       + 0.10 * row.get("clause_score", 0.0))
+            # The combined score is for ordering only. Keep the semantic refusal gate unchanged.
+            ranked = [idx for idx in ranked if candidates[idx]["cosine_score"] >= threshold]
             ranked.sort(key=lambda idx: candidates[idx]["rerank_score"], reverse=True)
         return [candidates[idx] for idx in ranked[:top_k]]
 

@@ -20,7 +20,7 @@ from rag_system.retrieval import RetrievalEngine, tokenize
 from rag_system.versions import compare_documents
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.6.0"
+SYSTEM_VERSION = "0.7.0"
 
 
 class KnowledgeService:
@@ -169,7 +169,8 @@ class KnowledgeService:
         started = time.perf_counter()
         results = engine.retrieve(query, q_vector, mode=mode, rerank=rerank,
                                   top_k=settings.top_k if top_k is None else top_k,
-                                  threshold=settings.similarity_threshold, document_ids=document_ids)
+                                  threshold=settings.similarity_threshold, document_ids=document_ids,
+                                  reranker=settings.hybrid_reranker)
         if timings is not None:
             timings["local_retrieval"] = (time.perf_counter() - started) * 1000
         return results
@@ -380,7 +381,7 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
         if user is not None:
             snapshots = [
                 {key: item.get(key) for key in ("document_id", "filename", "content", "page_number",
-                                                "sha256", "rerank_score")}
+                                                "sha256", "rerank_score", "cosine_score", "matched_codes")}
                 | {"citation": number}
                 for number, item in enumerate(retrieved, 1)
                 if answer != ABSTAIN_TEXT and str(number) in cited

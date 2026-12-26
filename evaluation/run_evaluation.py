@@ -21,8 +21,21 @@ from rag_system.service import ABSTAIN_TEXT, SYSTEM_VERSION, KnowledgeService
 from evaluation.embedding_cache import cached_vectors
 
 
-MODES = ("vector", "bm25", "hybrid", "hybrid_rerank")
+MODES = ("vector", "bm25", "hybrid", "legacy_cosine", "hybrid_rerank")
 ENTERPRISE = ROOT / "evaluation" / "enterprise"
+QUESTION_SETS = {
+    "original": ROOT / "evaluation" / "questions.jsonl",
+    "dev": ENTERPRISE / "dev.jsonl",
+    "heldout": ENTERPRISE / "heldout.jsonl",
+    "challenge": ENTERPRISE / "challenge.jsonl",
+}
+
+
+def question_data(split: str | None, custom_path: Path | None) -> bytes:
+    if split == "all":
+        return b"\n".join(path.read_bytes().removeprefix(b"\xef\xbb\xbf").rstrip()
+                          for path in QUESTION_SETS.values())
+    return (custom_path or QUESTION_SETS[split or "original"]).read_bytes()
 
 
 def evidence_coverage(results: list[dict], question: dict) -> tuple[float | None, float | None]:
@@ -81,9 +94,11 @@ def validate_labels(questions, chunks):
 
 
 def retrieve_mode(engine, question, vector, mode, top_k):
+    rerank = mode in ("legacy_cosine", "hybrid_rerank")
     return engine.retrieve(
-        question, vector, mode="hybrid" if mode == "hybrid_rerank" else mode,
-        rerank=(mode == "hybrid_rerank"), top_k=top_k, threshold=settings.similarity_threshold,
+        question, vector, mode="hybrid" if rerank else mode,
+        rerank=rerank, top_k=top_k, threshold=settings.similarity_threshold,
+        reranker="cosine" if mode == "legacy_cosine" else "balanced",
     )
 
 
@@ -103,6 +118,10 @@ def evaluate_generation(service: KnowledgeService, question: dict) -> dict:
         "abstention_correct": abstained if unanswerable else None,
         "citation_valid": citation_valid if not unanswerable else None,
         "cited_evidence_recall": coverage,
+        "cited_all_evidence": coverage == 1.0 if coverage is not None else None,
+        "cited_sources": [{"number": number, "filename": sources[number - 1]["filename"],
+                           "ordinal": sources[number - 1]["ordinal"]}
+                          for number in dict.fromkeys(citation_ids)] if citation_valid else [],
         "latency_ms": elapsed, "usage": usage,
     }
 
@@ -154,7 +173,10 @@ def evaluate(questions, engine, service, modes, generate, query_vectors=None) ->
                 "all_evidence_hit": coverage == 1.0 if coverage is not None else None,
                 "latency_ms": None if cached else round(local_ms + (0.0 if mode == "bm25" else embed_ms), 3),
                 "local_retrieval_ms": round(local_ms, 3),
-                "retrieved": [{key: row[key] for key in ("filename", "ordinal", "page_number")} for row in results],
+                "retrieved": [{key: row[key] for key in (
+                    "filename", "ordinal", "page_number", "cosine_score", "lexical_score",
+                    "matched_codes", "code_score", "clause_score", "rerank_score",
+                ) if key in row} for row in results],
             })
         if generate:
             generation_results.append(evaluate_generation(service, question))
@@ -171,10 +193,12 @@ def evaluate(questions, engine, service, modes, generate, query_vectors=None) ->
         answerable = [r for r in generation_results if r["type"] != "unanswerable"]
         unanswerable = [r for r in generation_results if r["type"] == "unanswerable"]
         result["generation_summary"] = {
-            "mode": "hybrid_rerank",
+            "mode": "legacy_cosine" if settings.hybrid_reranker == "cosine" else "hybrid_rerank",
             "answer_term_accuracy": average(answerable, "answer_correct_by_terms"),
             "citation_valid_rate": average(answerable, "citation_valid"),
             "cited_evidence_recall": average(answerable, "cited_evidence_recall"),
+            "cited_all_evidence_rate": average(answerable, "cited_all_evidence"),
+            "mean_answer_ms": average(generation_results, "latency_ms"),
             "abstention_accuracy": average(unanswerable, "abstention_correct"),
             "details": generation_results,
         }
@@ -187,8 +211,8 @@ def main() -> None:
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     corpus = parser.add_mutually_exclusive_group()
     corpus.add_argument("--demo-corpus", action="store_true", help="use the bundled, isolated demo documents")
-    corpus.add_argument("--enterprise", choices=("dev", "heldout", "original"),
-                        help="use the expanded corpus with development, held-out or original questions")
+    corpus.add_argument("--enterprise", choices=(*QUESTION_SETS, "all"),
+                        help="use expanded documents with one question set or all 127 questions")
     parser.add_argument("--cache-embeddings", action="store_true",
                         help="reuse batched vectors locally for bundled retrieval comparisons only")
     parser.add_argument("--generate", action="store_true", help="also call the generation API for all questions")
@@ -200,10 +224,7 @@ def main() -> None:
         parser.error("--enterprise selects a fixed set of questions")
     if args.cache_embeddings and (not bundled or args.questions or args.generate):
         parser.error("--cache-embeddings is only for built-in retrieval sets without --generate")
-    question_path = args.questions or ROOT / "evaluation" / "questions.jsonl"
-    if args.enterprise in ("dev", "heldout"):
-        question_path = ENTERPRISE / f"{args.enterprise}.jsonl"
-    questions_data = question_path.read_bytes()
+    questions_data = question_data(args.enterprise, args.questions)
     questions = [json.loads(line) for line in questions_data.decode("utf-8-sig").splitlines() if line.strip()]
     if not questions:
         raise SystemExit("The evaluation set is empty.")

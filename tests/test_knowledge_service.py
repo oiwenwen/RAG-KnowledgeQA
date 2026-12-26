@@ -99,6 +99,21 @@ def test_cache_follows_committed_updates_and_preserves_old_citations(knowledge, 
     assert service.db.conversation(user["id"], "old") == [old_turn]
 
 
+def test_exact_code_snapshot_keeps_cosine_separate_from_rank(knowledge, tmp_path):
+    service, user = knowledge
+    card = tmp_path / "model.md"
+    card.write_text("ZR-802 充电需 4 小时。", encoding="utf-8")
+    service.add_document(card, user["id"])
+    service.provider.generate.return_value = ("充电需 4 小时 [1]。", {})
+    service.answer("zr802 充电多久？", user, "device")
+    turn, = service.db.conversation(user["id"], "device")
+    item, = json.loads(turn["snapshot"])
+    assert item["matched_codes"] == ["ZR802"]
+    assert item["cosine_score"] == 1
+    assert item["rerank_score"] > item["cosine_score"]
+    service.provider.embed_query.assert_called_once()
+
+
 def test_preview_is_local_and_bound_to_both_versions(knowledge, tmp_path):
     service, user = knowledge
     original = tmp_path / "original.md"
