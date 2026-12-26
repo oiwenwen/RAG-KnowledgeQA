@@ -153,10 +153,23 @@ body.dark, .dark gradio-app { background: #10191f !important; }
     overflow-wrap: anywhere;
     max-height: clamp(260px, 100dvh - 380px, 760px);
 }
-.document { padding: 12px 0; border-top: 1px solid var(--edge); }
-.document strong { display: block; font-weight: 500; font-size: 14px; }
-.document small, .notice p, #stats p { color: var(--muted); font-size: 12px; line-height: 1.65; }
-#library-list + button { margin-top: auto; }
+#scope-status p, .notice p, #stats p { color: var(--muted); font-size: 12px; line-height: 1.65; }
+#library-list { max-height: clamp(170px, 100dvh - 550px, 540px); padding: 2px; border-width: 0; }
+#library-list label {
+    display: flex;
+    width: 100%;
+    padding: 10px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
+    background: var(--wash);
+    border: 1px solid transparent;
+    border-radius: 10px;
+}
+#library-list label:has(input:checked) { border-color: var(--accent); }
+#library-list label:has(input:checked) span { color: var(--accent) !important; }
+#library-list input:not(:checked) { border: 1px solid var(--muted); }
+#library-list label span { font-size: 13px; line-height: 1.6; }
 #chat { border: 0; box-shadow: none; background: transparent; }
 #chat .placeholder { text-align: center; }
 #composer {

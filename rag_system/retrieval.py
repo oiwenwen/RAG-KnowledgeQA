@@ -74,13 +74,23 @@ class RetrievalEngine:
                 for i, score in self.keyword.search(query, limit, allowed)]
 
     def retrieve(self, query: str, query_vector: list[float] | None, *, mode: str = "hybrid",
-                 rerank: bool = True, top_k: int = 5, threshold: float = 0.35) -> list[dict]:
+                 rerank: bool = True, top_k: int = 5, threshold: float = 0.35,
+                 document_ids: list[str] | None = None) -> list[dict]:
         if mode not in {"bm25", "vector", "hybrid"} or top_k < 1:
             raise ValueError("检索模式无效或结果数量小于 1")
-        if not self.chunks:
+        allowed = None
+        if document_ids is not None:
+            allowed = set()
+            for doc_id in document_ids:
+                if doc_id not in self.document_chunks:
+                    raise ValueError("所选资料已失效，请刷新并重新选择。")
+                allowed.update(self.document_chunks[doc_id])
+        count = len(self.chunks) if allowed is None else len(allowed)
+        if not count:
             return []
         if mode == "bm25" and not rerank:
-            return self.search_documents(query, top_k)
+            return [{**self.chunks[i], "bm25_score": float(score)}
+                    for i, score in self.keyword.search(query, top_k, allowed)]
 
         matrix, index = self.vectors
         values = np.asarray(query_vector, dtype=np.float32)
@@ -90,16 +100,21 @@ class RetrievalEngine:
         if not norm or not np.isfinite(norm):
             raise ValueError("嵌入服务返回了无效的查询向量")
         q = (values / norm).reshape(1, -1)
-        candidate_count = min(top_k * 3, len(self.chunks))
+        candidate_count = min(top_k * 3, count)
         candidates: dict[int, dict] = {}
 
         if mode in {"vector", "hybrid"}:
-            scores, indexes = index.search(q, candidate_count)
+            params = None
+            if allowed is not None:
+                # Filter before top-k so unrelated documents cannot crowd out the selection.
+                selector = faiss.IDSelectorBatch(np.fromiter(allowed, dtype=np.int64))
+                params = faiss.SearchParameters(sel=selector)
+            scores, indexes = index.search(q, candidate_count, params=params)
             for rank, (score, idx) in enumerate(zip(scores[0], indexes[0]), 1):
                 candidates[int(idx)] = {**self.chunks[idx], "vector_score": float(score), "vector_rank": rank}
 
         if mode in {"bm25", "hybrid"}:
-            for rank, (idx, score) in enumerate(self.keyword.search(query, candidate_count), 1):
+            for rank, (idx, score) in enumerate(self.keyword.search(query, candidate_count, allowed), 1):
                 record = candidates.setdefault(idx, {**self.chunks[idx], "vector_score": None, "vector_rank": None})
                 record["bm25_score"] = float(score)
                 record["bm25_rank"] = rank

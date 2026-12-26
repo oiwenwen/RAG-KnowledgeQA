@@ -6,7 +6,6 @@ import re
 from docx import Document as WordDocument
 from docx.table import Table
 from pypdf import PdfReader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from rag_system.config import settings
 
@@ -57,6 +56,9 @@ def parse_document(path: Path) -> list[tuple[str, int | None]]:
 
     if settings.chunk_size < 1 or not 0 <= settings.chunk_overlap < settings.chunk_size:
         raise ValueError("分块配置无效：CHUNK_OVERLAP 必须小于 CHUNK_SIZE，且不为负数")
+    # The splitters package can also initialize optional local model dependencies.
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=settings.chunk_size, chunk_overlap=settings.chunk_overlap,
         separators=["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""]

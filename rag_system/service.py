@@ -19,7 +19,7 @@ from rag_system.providers import DashScopeProvider, ModelProvider
 from rag_system.retrieval import RetrievalEngine, tokenize
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.4.0"
+SYSTEM_VERSION = "0.5.0"
 
 
 class KnowledgeService:
@@ -118,11 +118,15 @@ class KnowledgeService:
         return self.retrieval_engine().search_documents(query, limit, document_id)
 
     def retrieve(self, query: str, *, mode: str = "hybrid", rerank: bool = True,
-                 top_k: int | None = None, timings: dict | None = None) -> list[dict]:
+                 top_k: int | None = None, timings: dict | None = None,
+                 document_ids: list[str] | None = None) -> list[dict]:
         started = time.perf_counter()
         engine = self.retrieval_engine()
         if timings is not None:
             timings["load_chunks"] = (time.perf_counter() - started) * 1000
+        return self._retrieve(engine, query, document_ids, timings, mode, rerank, top_k)
+
+    def _retrieve(self, engine, query, document_ids, timings, mode="hybrid", rerank=True, top_k=None):
         if not engine.chunks:
             return []
         q_vector = None
@@ -134,7 +138,7 @@ class KnowledgeService:
         started = time.perf_counter()
         results = engine.retrieve(query, q_vector, mode=mode, rerank=rerank,
                                   top_k=settings.top_k if top_k is None else top_k,
-                                  threshold=settings.similarity_threshold)
+                                  threshold=settings.similarity_threshold, document_ids=document_ids)
         if timings is not None:
             timings["local_retrieval"] = (time.perf_counter() - started) * 1000
         return results
@@ -270,22 +274,42 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
 
     def answer(self, query: str, user: dict | None, session_id: str,
                history: list[dict] | None = None, *, recent_only=False,
-               trace: dict | None = None, rewrite_model: str | None = None) -> tuple[str, list[dict], dict, int]:
+               trace: dict | None = None, rewrite_model: str | None = None,
+               document_ids: list[str] | None = None) -> tuple[str, list[dict], dict, int]:
         started = time.perf_counter()
         timings = trace.setdefault("timings_ms", {}) if trace is not None else None
+        scope = []
+        if document_ids is not None:
+            if not document_ids:
+                raise ValueError("请先选择资料。")
+            # Resolve names and versions from the same immutable snapshot used for retrieval.
+            engine = self.retrieval_engine()
+            if timings is not None:
+                timings["load_chunks"] = (time.perf_counter() - started) * 1000
+            for doc_id in dict.fromkeys(document_ids):
+                indexes = engine.document_chunks.get(doc_id)
+                if not indexes:
+                    raise ValueError("所选资料已删除，请刷新资料并重新选择。")
+                row = engine.chunks[next(iter(indexes))]
+                scope.append({key: row[key] for key in ("document_id", "filename", "sha256")})
         action, retrieval_query = self.resolve_query(
             query, history, recent_only=recent_only, trace=trace, rewrite_model=rewrite_model,
         )
-        retrieved = self.retrieve(retrieval_query, timings=timings) if action == "search" else []
+        retrieved = []
+        if action == "search":
+            if scope:
+                retrieved = self._retrieve(engine, retrieval_query, document_ids, timings)
+            else:
+                retrieved = self.retrieve(retrieval_query, timings=timings)
         if trace is not None:
-            trace.update(action=action, retrieval_query=retrieval_query,
+            trace.update(action=action, retrieval_query=retrieval_query, scope=scope,
                          retrieved=[{"filename": row["filename"], "content": row["content"]}
                                     for row in retrieved])
         if not retrieved:
             answer = retrieval_query if action == "clarify" else ABSTAIN_TEXT
             latency = int((time.perf_counter() - started) * 1000)
             if user is not None:
-                self.db.log_question(user["id"], session_id, query, answer, latency, [])
+                self.db.log_question(user["id"], session_id, query, answer, latency, [], scope=scope)
             return answer, [], {}, latency
 
         context_parts = []
@@ -330,7 +354,7 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
                 if answer != ABSTAIN_TEXT and str(number) in cited
             ]
             self.db.log_question(user["id"], session_id, query, answer, latency,
-                                 [int(item["id"]) for item in retrieved], snapshots)
+                                 [int(item["id"]) for item in retrieved], snapshots, scope=scope)
         return answer, retrieved if answer != ABSTAIN_TEXT else [], usage, latency
 
     def seed_demo_documents(self, admin_id: int) -> str:

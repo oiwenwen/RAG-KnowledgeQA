@@ -96,6 +96,10 @@ class Database:
                     log_id INTEGER PRIMARY KEY REFERENCES question_logs(id) ON DELETE CASCADE,
                     snapshot TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS answer_scope (
+                    log_id INTEGER PRIMARY KEY REFERENCES question_logs(id) ON DELETE CASCADE,
+                    documents TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS knowledge_index_state (
                     id INTEGER PRIMARY KEY CHECK(id = 1),
                     revision INTEGER NOT NULL
@@ -259,13 +263,17 @@ class Database:
             return revision, chunks
 
     def log_question(self, user_id: int, session_id: str, question: str, answer: str,
-                     latency_ms: int, chunk_ids: list[int], sources: list[dict] | None = None) -> None:
+                     latency_ms: int, chunk_ids: list[int], sources: list[dict] | None = None,
+                     scope: list[dict] | None = None) -> None:
         with self.connect() as db:
             cursor = db.execute("INSERT INTO question_logs(user_id,session_id,question,answer,latency_ms,retrieved_chunk_ids,created_at) VALUES(?,?,?,?,?,?,?)",
                        (user_id, session_id, question, answer, latency_ms,
                         ",".join(map(str, chunk_ids)), utc_now()))
             db.execute("INSERT INTO answer_sources VALUES (?,?)",
                        (cursor.lastrowid, json.dumps(sources or [], ensure_ascii=False)))
+            if scope:
+                db.execute("INSERT INTO answer_scope(log_id,documents) VALUES (?,?)",
+                           (cursor.lastrowid, json.dumps(scope, ensure_ascii=False)))
 
     def sessions(self, user_id: int):
         with self.connect() as db:
@@ -279,8 +287,9 @@ class Database:
     def conversation(self, user_id: int, session_id: str):
         with self.connect() as db:
             return db.execute("""
-                SELECT q.question,q.answer,q.latency_ms,s.snapshot FROM question_logs q
+                SELECT q.question,q.answer,q.latency_ms,s.snapshot,a.documents AS scope FROM question_logs q
                 LEFT JOIN answer_sources s ON q.id=s.log_id
+                LEFT JOIN answer_scope a ON q.id=a.log_id
                 WHERE q.user_id=? AND q.session_id=? ORDER BY q.id
             """, (user_id, session_id)).fetchall()
 

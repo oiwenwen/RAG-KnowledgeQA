@@ -50,7 +50,8 @@ def logout():
             gr.update(visible=False), "尚未登录", [], "", EMPTY_EVIDENCE, "", "", uuid.uuid4().hex,
             [], gr.update(choices=[], value=None), gr.update(choices=[], value=None),
             "", "", gr.update(choices=[], value=None), "", "",
-            "", gr.update(choices=[("全部资料", "")], value=""), "")
+            "", gr.update(choices=[("全部资料", "")], value=""), "",
+            gr.update(choices=[], value=[]))
 
 
 def markdown_text(text: str) -> str:
@@ -127,12 +128,13 @@ def ask(question: str, user: dict, session_id: str):
     return answer_turn(question, user, session_id, history, evidence_history)
 
 
-def answer_turn(question, user, session_id, history, evidence_history):
+def answer_turn(question, user, session_id, history, evidence_history, selected=None):
     history = list(history)
     history.append({"role": "user", "content": question.strip()})
     try:
+        trace = {}
         answer, sources, usage, elapsed = service.answer(
-            question.strip(), user, session_id, history[:-1]
+            question.strip(), user, session_id, history[:-1], document_ids=selected or None, trace=trace
         )
     except Exception as exc:
         raise gr.Error(f"问答失败：{exc}") from exc
@@ -140,8 +142,8 @@ def answer_turn(question, user, session_id, history, evidence_history):
     stats = f"本次耗时：{elapsed} ms"
     if usage:
         stats += f" · Token：输入 {usage.get('input_tokens', 0)} / 输出 {usage.get('output_tokens', 0)}"
-    evidence = render_sources(sources, answer, question)
-    turns = [*evidence_history, (question.strip(), answer, sources)]
+    turns = [*evidence_history, (question.strip(), answer, sources, trace["scope"])]
+    evidence = select_evidence(len(turns) - 1, turns, user)
     choices = [(f"{i + 1}. {turn[0][:56]}", i) for i, turn in enumerate(turns)]
     return history, evidence, stats, turns, gr.update(choices=choices, value=len(turns) - 1), session_choices(user, session_id)
 
@@ -165,7 +167,7 @@ def conversation_view(user_id, session_id):
         question, answer = row["question"], row["answer"]
         history.extend([{"role": "user", "content": question}, {"role": "assistant", "content": answer}])
         sources = None if row["snapshot"] is None else json.loads(row["snapshot"])
-        turns.append((question, answer, sources))
+        turns.append((question, answer, sources, json.loads(row["scope"] or "[]")))
     return history, turns
 
 
@@ -176,19 +178,25 @@ def open_session(selected, user):
         raise gr.Error("无法打开该会话。")
     choices = [(f"{i + 1}. {turn[0][:56]}", i) for i, turn in enumerate(turns)]
     evidence = select_evidence(len(turns) - 1, turns, user)
-    return history, evidence, "", turns, gr.update(choices=choices, value=len(turns)-1), selected
+    ids = [doc["document_id"] for doc in turns[-1][3]]
+    return history, evidence, "", turns, gr.update(choices=choices, value=len(turns)-1), selected, library(user, ids)
 
 
 def select_evidence(index, turns, user):
     current_user(user)
     if isinstance(index, int) and 0 <= index < len(turns):
-        question, answer, sources = turns[index]
-        return render_sources(sources, answer, question)
+        question, answer, sources, scope = turns[index]
+        evidence = render_sources(sources, answer, question)
+        if scope:
+            names = "、".join(f"{markdown_text(d['filename'])} `{d['sha256'][:8]}`" for d in scope)
+            return f"**当时限定的资料**　{names}\n\n{evidence}"
+        return evidence
     return "回答来源将在此展示。"
 
 
-def clear_chat():
-    return [], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None), uuid.uuid4().hex, gr.update(value=None), ""
+def clear_chat(user):
+    return ([], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None), uuid.uuid4().hex,
+            gr.update(value=None), "", library(user))
 
 
 def release_rows(user: dict):
@@ -340,13 +348,19 @@ def export_logs(user: dict):
     return str(path)
 
 
-def library(user):
+def library(user, selected=None):
     current_user(user)
     docs = service.db.documents()
-    return "".join(
-        f'<div class="document"><strong>{escape(doc["filename"])}</strong>'
-        f'<small>{doc["chunk_count"]} 个片段</small></div>' for doc in docs
-    ) or "知识库暂无资料。"
+    selected = selected or []
+    choices = [(f"{doc['filename']} · {doc['sha256'][:8]}", doc["id"]) for doc in docs]
+    available = {doc["id"] for doc in docs}
+    # Keep stale selections visible until the reader explicitly removes them.
+    choices.extend(("已删除 · 请取消勾选", key) for key in selected if key not in available)
+    return gr.update(choices=choices, value=selected, visible=bool(choices))
+
+
+def scope_label(selected):
+    return f"仅查询勾选的 {len(selected)} 份资料" if selected else "查询全部资料 · 勾选可限定范围"
 
 
 def search_document_choices(user: dict, selected: str = ""):
@@ -380,7 +394,7 @@ def find_document_passages(query: str, selected: str | None, user: dict) -> str:
     return "\n\n---\n\n".join(passages)
 
 
-def submit_question(question, user, session_id):
+def submit_question(question, user, session_id, selected):
     current_user(user)
     if not (question or "").strip():
         raise gr.Error("请输入问题。")
@@ -390,7 +404,7 @@ def submit_question(question, user, session_id):
            gr.update(interactive=False), gr.skip(), gr.update(value="", interactive=False),
            gr.update(interactive=False))
     try:
-        result = answer_turn(question, user, session_id, history, turns)
+        result = answer_turn(question, user, session_id, history, turns, selected)
     except gr.Error as exc:
         error = markdown_text(str(exc.args[0]))
         yield (history, "可通过上方选择器回看已有引用。" if turns else EMPTY_EVIDENCE,
@@ -441,8 +455,11 @@ with gr.Blocks(title="企业知识库") as demo:
                     with gr.Accordion("我的会话", open=False):
                         session_choice = gr.Radio(label="选择会话", show_label=False,
                                                   choices=[], elem_id="session-choice")
-                    gr.Markdown("### 知识库资料")
-                    library_list = gr.HTML(elem_id="library-list")
+                    gr.Markdown("### 问答范围")
+                    scope_status = gr.Markdown(scope_label([]), elem_id="scope-status")
+                    library_list = gr.CheckboxGroup(label="问答资料", show_label=False, choices=[],
+                                                    interactive=True, elem_id="library-list")
+                    reset_scope = gr.Button("恢复全部资料", size="sm")
                     library_refresh = gr.Button("刷新资料", size="sm")
                 with gr.Column(scale=7, min_width=0, elem_id="dialog"):
                     chatbot = gr.Chatbot(label="对话", show_label=False, buttons=["copy"], elem_id="chat",
@@ -523,12 +540,14 @@ with gr.Blocks(title="企业知识库") as demo:
         library, user_state, library_list
     )
     login_event.success(session_choices, user_state, session_choice)
-    library_refresh.click(library, user_state, library_list)
+    library_refresh.click(library, [user_state, library_list], library_list, concurrency_id="chat-actions")
+    reset_scope.click(library, user_state, library_list, concurrency_id="chat-actions")
+    library_list.change(scope_label, library_list, scope_status, show_progress="hidden")
     logout_btn.click(logout, outputs=[user_state, login_group, workspace, admin_panel, login_status,
                                      chatbot, answer_stats, references, question, password, session_state,
                                      evidence_history, evidence_choice, session_choice, new_password,
                                      reset_password_input, account_to_manage, user_message, user_table,
-                                     search_query, search_scope, search_results], concurrency_id="chat-actions")
+                                     search_query, search_scope, search_results, library_list], concurrency_id="chat-actions")
     search_inputs = [search_query, search_scope, user_state]
     search_btn.click(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
     search_query.submit(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
@@ -537,23 +556,29 @@ with gr.Blocks(title="企业知识库") as demo:
     refresh_search_btn.click(search_document_choices, [user_state, search_scope], search_scope,
                              concurrency_id="chat-actions").success(lambda: "", outputs=search_results)
     search_scope.input(lambda: "", outputs=search_results, concurrency_id="chat-actions")
-    ask_inputs = [question, user_state, session_state]
+    ask_inputs = [question, user_state, session_state, library_list]
     ask_outputs = [chatbot, references, answer_stats, evidence_history, evidence_choice]
     gr.on([ask_btn.click, question.submit], submit_question, ask_inputs,
           [*ask_outputs, session_choice, question, ask_btn], show_progress="hidden",
           concurrency_id="chat-actions", trigger_mode="once")
     evidence_choice.input(select_evidence, [evidence_choice, evidence_history, user_state], references,
                           concurrency_id="chat-actions")
-    clear_btn.click(clear_chat, outputs=[*ask_outputs, session_state, session_choice, question], concurrency_id="chat-actions")
-    session_choice.input(open_session, [session_choice, user_state], [*ask_outputs, session_state],
+    clear_btn.click(clear_chat, user_state, [*ask_outputs, session_state, session_choice, question, library_list],
+                    concurrency_id="chat-actions")
+    session_choice.input(open_session, [session_choice, user_state], [*ask_outputs, session_state, library_list],
                            concurrency_id="chat-actions")
     admin_panel.expand(refresh_documents, user_state, [delete_choice, document_table])
-    upload_btn.click(upload_documents, [upload, user_state], [admin_message, delete_choice, document_table])
+    document_outputs = [admin_message, delete_choice, document_table]
+    document_changes = [
+        upload_btn.click(upload_documents, [upload, user_state], document_outputs),
+        seed_btn.click(seed_demo, [user_state], document_outputs),
+        delete_btn.click(delete_document, [delete_choice, user_state], document_outputs),
+        replace_btn.click(replace_document, [delete_choice, replacement, user_state],
+                          [*document_outputs, replacement]),
+    ]
+    for event in document_changes:
+        event.success(library, [user_state, library_list], library_list, concurrency_id="chat-actions")
     refresh_btn.click(refresh_documents, [user_state], [delete_choice, document_table])
-    seed_btn.click(seed_demo, [user_state], [admin_message, delete_choice, document_table])
-    delete_btn.click(delete_document, [delete_choice, user_state], [admin_message, delete_choice, document_table])
-    replace_btn.click(replace_document, [delete_choice, replacement, user_state],
-                      [admin_message, delete_choice, document_table, replacement])
     create_user_btn.click(add_user, [new_username, new_password, new_role, user_state],
                           [user_message, user_table, account_to_manage, new_username, new_password])
     users_tab.select(refresh_users, user_state, [user_table, account_to_manage])

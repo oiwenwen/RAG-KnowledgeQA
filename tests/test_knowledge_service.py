@@ -1,4 +1,5 @@
 import codecs
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -6,6 +7,7 @@ from docx import Document
 
 from rag_system.database import Database
 from rag_system.documents import parse_document
+from rag_system.retrieval import RetrievalEngine
 from rag_system.service import KnowledgeService, SYSTEM_VERSION
 
 
@@ -19,6 +21,46 @@ def knowledge(tmp_path):
     provider.embed_query.return_value = [1.0, 0.0]
     provider.generate.return_value = ("每晚 450 元 [1]。", {})
     return KnowledgeService(provider, database), user
+
+
+@pytest.mark.parametrize("mode", ["vector", "bm25", "hybrid"])
+def test_scope_applies_before_candidate_limit(mode):
+    exact, weaker = KnowledgeService._normalize([[1, 0], [0.8, 0.6]])
+    chunks = [{"document_id": "out", "content": "hotel hotel hotel", "vector": exact}
+              for _ in range(20)]
+    chunks.append({"document_id": "in", "content": "hotel policy", "vector": weaker})
+    engine = RetrievalEngine(chunks)
+    results = engine.retrieve("hotel", [1, 0], mode=mode, top_k=1, rerank=False, document_ids=["in"])
+    assert [row["document_id"] for row in results] == ["in"]
+    assert not engine.retrieve("hotel", [1, 0], mode=mode, document_ids=[])
+
+
+def test_selected_versions_survive_replacement_deletion_and_refusal(knowledge, tmp_path):
+    service, user = knowledge
+    for title, text in [("old", "住宿限额 450 元"), ("new", "住宿限额 500 元"), ("other", "机票规则")]:
+        path = tmp_path / f"{title}.md"
+        path.write_text(text, encoding="utf-8")
+        service.add_document(path, user["id"])
+    docs = {row["filename"]: row for row in service.db.documents()}
+    old = docs["old.md"]["id"]
+    other = docs["other.md"]["id"]
+    service.answer("住宿限额？", user, "travel", document_ids=[old, other])
+    prompt = service.provider.generate.call_args.args[0]
+    assert "450 元" in prompt and "机票规则" in prompt and "500 元" not in prompt
+    replacement = tmp_path / "revised.md"
+    replacement.write_text("住宿限额 510 元", encoding="utf-8")
+    service.replace_document(old, replacement, user["id"])
+    assert "510 元" in service.retrieve("住宿", document_ids=[old])[0]["content"]
+    service.provider.embed_query.return_value = [-1, 0]
+    _, sources, *_ = service.answer("住宿限额？", user, "travel", document_ids=[old])
+    assert not sources
+    service.delete_document(other)
+    with pytest.raises(ValueError, match="已删除"):
+        service.answer("住宿限额？", user, "travel", document_ids=[old, other])
+    before, after = Database(service.db.path).conversation(user["id"], "travel")
+    assert json.loads(before["scope"])[0]["sha256"] == docs["old.md"]["sha256"]
+    assert "450 元" in before["snapshot"]
+    assert json.loads(after["scope"])[0]["filename"] == "revised.md"
 
 
 def test_cache_follows_committed_updates_and_preserves_old_citations(knowledge, tmp_path):
