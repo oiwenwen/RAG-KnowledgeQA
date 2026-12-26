@@ -19,7 +19,7 @@ from rag_system.providers import DashScopeProvider, ModelProvider
 from rag_system.retrieval import RetrievalEngine, tokenize
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.3.0"
+SYSTEM_VERSION = "0.4.0"
 
 
 class KnowledgeService:

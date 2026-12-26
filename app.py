@@ -41,13 +41,13 @@ def login(username: str, password: str):
         raise gr.Error("用户名或密码不正确。")
     return (user, gr.update(visible=False), gr.update(visible=True),
             gr.update(visible=user["role"] == "admin"),
-            f"已登录：{user['username']}（{'管理员' if user['role'] == 'admin' else '普通用户'}）",
+            f"{markdown_text(user['username'])} · {'管理员' if user['role'] == 'admin' else '普通用户'}",
             [], "")
 
 
 def logout():
     return (None, gr.update(visible=True), gr.update(visible=False),
-            gr.update(visible=False), "尚未登录", [], "", "", "", "", uuid.uuid4().hex,
+            gr.update(visible=False), "尚未登录", [], "", EMPTY_EVIDENCE, "", "", uuid.uuid4().hex,
             [], gr.update(choices=[], value=None), gr.update(choices=[], value=None),
             "", "", gr.update(choices=[], value=None), "", "",
             "", gr.update(choices=[("全部资料", "")], value=""), "")
@@ -57,7 +57,7 @@ def markdown_text(text: str) -> str:
     return re.sub(r"([\\`*_\[\]~|])", r"\\\1", escape(text))
 
 
-def highlight_evidence(content: str, answer: str, question: str) -> str:
+def highlight_evidence(content: str, answer: str, question: str, *, excerpt_only=False) -> str:
     sentences = [s.strip() for s in re.findall(r"[^。！？；\n]+[。！？；]?", content) if s.strip()]
     if not sentences:
         return markdown_text(content)
@@ -85,6 +85,8 @@ def highlight_evidence(content: str, answer: str, question: str) -> str:
                               for i, piece in enumerate(pieces))
     else:
         highlighted = f"**{markdown_text(best)}**"
+    if excerpt_only:
+        return highlighted
     before, _, after = content.partition(best)
     return markdown_text(before) + highlighted + markdown_text(after)
 
@@ -103,15 +105,17 @@ def render_sources(sources: list[dict] | None, answer: str, question: str) -> st
             continue
         page = f" · 第 {source['page_number']} 页" if source.get("page_number") else ""
         score = source.get("rerank_score")
-        metric = f" · 语义相似度 {score:.3f}" if score is not None else ""
-        excerpt = highlight_evidence(source["content"], answer, question)
-        quote = "\n".join("> " + line for line in excerpt.splitlines())
+        metric = f"相似度 {score:.3f}" if score is not None else ""
+        excerpt = highlight_evidence(source["content"], answer, question, excerpt_only=True)
+        quote = f"> {excerpt}"
+        full_text = escape(source["content"]).replace("\n", "<br>")
+        quote += f"\n\n<details><summary>查看完整片段</summary><div>{full_text}</div></details>"
         version = f" · 版本 `{source['sha256'][:12]}`" if source.get("sha256") else ""
         digest = source.get("sha256")
         status = ("当前资料" if digest in active else "历史快照 · 原版本当前不在库")
         if not digest:
             status = "版本状态未知"
-        lines.append(f"**[{i}] {markdown_text(source['filename'])}{page}{metric}**{version} · {status}\n\n{quote}")
+        lines.append(f"**[{i}] {markdown_text(source['filename'])}{page}**\n\n{status}{version}\n\n{quote}\n\n{metric}")
     return "\n\n".join(lines)
 
 
@@ -120,6 +124,11 @@ def ask(question: str, user: dict, session_id: str):
     if not (question or "").strip():
         return gr.skip(), gr.skip(), "请输入问题。", gr.skip(), gr.skip(), gr.skip()
     history, evidence_history = conversation_view(user["id"], session_id)
+    return answer_turn(question, user, session_id, history, evidence_history)
+
+
+def answer_turn(question, user, session_id, history, evidence_history):
+    history = list(history)
     history.append({"role": "user", "content": question.strip()})
     try:
         answer, sources, usage, elapsed = service.answer(
@@ -179,7 +188,7 @@ def select_evidence(index, turns, user):
 
 
 def clear_chat():
-    return [], "", "", [], gr.update(choices=[], value=None), uuid.uuid4().hex, gr.update(value=None), ""
+    return [], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None), uuid.uuid4().hex, gr.update(value=None), ""
 
 
 def release_rows(user: dict):
@@ -334,7 +343,10 @@ def export_logs(user: dict):
 def library(user):
     current_user(user)
     docs = service.db.documents()
-    return "\n".join(f"- {markdown_text(d['filename'])} · {d['chunk_count']} 个片段" for d in docs) or "知识库暂无资料。"
+    return "".join(
+        f'<div class="document"><strong>{escape(doc["filename"])}</strong>'
+        f'<small>{doc["chunk_count"]} 个片段</small></div>' for doc in docs
+    ) or "知识库暂无资料。"
 
 
 def search_document_choices(user: dict, selected: str = ""):
@@ -368,73 +380,98 @@ def find_document_passages(query: str, selected: str | None, user: dict) -> str:
     return "\n\n---\n\n".join(passages)
 
 
-WORKSPACE_CSS = """
-#session-choice label, #evidence-choice label, #document-choice label { width: 100%; box-sizing: border-box; cursor: pointer; }
-.gradio-container { max-width: 1600px !important; }
-#workspace-grid { gap: 16px; align-items: stretch; }
-#workspace-grid > .column {
-    padding: 18px; border: 1px solid var(--border-color-primary);
-    border-radius: 20px; background: var(--background-fill-primary);
-}
-#library-list, #evidence-list { max-height: 520px; overflow-y: auto; overflow-wrap: anywhere; }
-#search-results { overflow-wrap: anywhere; }
-#evidence-list blockquote { padding: 12px; border-radius: 8px; background: var(--background-fill-secondary); }
-#evidence-list p { margin-bottom: 10px; }
-#login-card { max-width: 440px; margin: 24px auto; }
-"""
+def submit_question(question, user, session_id):
+    current_user(user)
+    if not (question or "").strip():
+        raise gr.Error("请输入问题。")
+    history, turns = conversation_view(user["id"], session_id)
+    pending = [*history, {"role": "user", "content": question.strip()}]
+    yield (pending, "正在核对资料…", "正在检索资料并生成回答…", gr.skip(),
+           gr.update(interactive=False), gr.skip(), gr.update(value="", interactive=False),
+           gr.update(interactive=False))
+    try:
+        result = answer_turn(question, user, session_id, history, turns)
+    except gr.Error as exc:
+        error = markdown_text(str(exc.args[0]))
+        yield (history, "可通过上方选择器回看已有引用。" if turns else EMPTY_EVIDENCE,
+               f"{error}。已保留问题，可重新发送。", gr.skip(),
+               gr.update(interactive=True), gr.skip(), gr.update(value=question, interactive=True),
+               gr.update(interactive=True))
+        return
+    yield (*result[:4], dict(result[4], interactive=True), result[5],
+           gr.update(interactive=True), gr.update(interactive=True))
 
-with gr.Blocks(title="企业知识库问答演示系统") as demo:
-    gr.Markdown("# 企业知识库")
-    gr.Markdown("单机演示版 · 文档和索引保存在本机；当前使用 DashScope 云端模型，文档片段、问题及检索上下文会发送至模型服务。请勿上传敏感资料。")
+
+WORKSPACE_CSS = Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
+THEME = gr.themes.Soft(primary_hue="teal", neutral_hue="slate",
+                       font=["Microsoft YaHei UI", "PingFang SC", "sans-serif"])
+EMPTY_EVIDENCE = "回答生成后，在这里核对引用的原文和版本。"
+NOTICE = "资料和索引存放在本机。问答会将问题和相关片段发送至 DashScope，入库时也会调用云端模型。请勿上传敏感资料。"
+BRAND = '<div class="brand"><i aria-hidden="true"></i>企业知识库</div>'
+
+
+with gr.Blocks(title="企业知识库") as demo:
     user_state = gr.State(None)
     evidence_history = gr.State([])
     session_state = gr.State(lambda: uuid.uuid4().hex)
-    login_status = gr.Markdown("尚未登录")
 
-    with gr.Group(visible=True, elem_id="login-card") as login_group:
-        gr.Markdown("## 登录")
-        username = gr.Textbox(label="用户名")
-        password = gr.Textbox(label="密码", type="password")
-        login_btn = gr.Button("登录", variant="primary")
+    with gr.Row(elem_id="login-card") as login_group:
+        with gr.Column(elem_id="cover", min_width=0):
+            gr.HTML(BRAND + """
+                <div class="papers" aria-hidden="true"><i></i><i></i><i></i></div>
+                <h2>从资料中找到答案</h2>
+                <p>提问、查找原文，随时回看每条回答的依据。</p>
+            """)
+        with gr.Column(elem_id="credentials", min_width=0):
+            gr.Markdown("## 登录工作区")
+            username = gr.Textbox(label="用户名", placeholder="请输入用户名")
+            password = gr.Textbox(label="密码", type="password", placeholder="请输入密码")
+            login_btn = gr.Button("登录", variant="primary")
+            gr.Markdown(NOTICE, elem_classes="notice")
 
-    with gr.Group(visible=False) as workspace:
-        with gr.Row():
-            gr.Markdown("## 知识问答")
-            logout_btn = gr.Button("退出登录", scale=0)
+    with gr.Column(visible=False, elem_id="workspace") as workspace:
+        with gr.Row(elem_id="topbar"):
+            gr.HTML(BRAND)
+            login_status = gr.Markdown(elem_id="account")
+            logout_btn = gr.Button("退出登录", scale=0, min_width=84, size="sm")
         with gr.Tab("对话问答"):
             with gr.Row(elem_id="workspace-grid"):
-                with gr.Column(scale=1, min_width=185):
+                with gr.Column(scale=3, min_width=0, elem_id="library"):
+                    clear_btn = gr.Button("＋ 新建会话")
                     with gr.Accordion("我的会话", open=False):
                         session_choice = gr.Radio(label="选择会话", show_label=False,
                                                   choices=[], elem_id="session-choice")
                     gr.Markdown("### 知识库资料")
-                    library_list = gr.Markdown(elem_id="library-list")
+                    library_list = gr.HTML(elem_id="library-list")
                     library_refresh = gr.Button("刷新资料", size="sm")
-                with gr.Column(scale=3, min_width=340):
-                    chatbot = gr.Chatbot(label="对话", height=440)
-                    question = gr.Textbox(label="问题", placeholder="例如：员工申请年假需要提前多久？", lines=2)
-                    with gr.Row():
-                        ask_btn = gr.Button("提问", variant="primary")
-                        clear_btn = gr.Button("新建会话")
-                    answer_stats = gr.Markdown()
-                with gr.Column(scale=2, min_width=260):
+                with gr.Column(scale=7, min_width=0, elem_id="dialog"):
+                    chatbot = gr.Chatbot(label="对话", show_label=False, buttons=["copy"], elem_id="chat",
+                                         height="clamp(300px, 100dvh - 360px, 820px)",
+                                         placeholder="### 想了解什么？\n\n围绕知识库资料提问，回答会附上原文依据。")
+                    with gr.Row(elem_id="composer"):
+                        question = gr.Textbox(label="问题", show_label=False, container=False, scale=5,
+                                              min_width=0, placeholder="输入问题，按 Enter 发送", lines=1, max_lines=4)
+                        ask_btn = gr.Button("发送", variant="primary", scale=0, min_width=72)
+                    answer_stats = gr.Markdown(elem_id="stats")
+                with gr.Column(scale=4, min_width=0, elem_id="sources"):
                     gr.Markdown("### 引用原文")
                     with gr.Accordion("选择回答轮次", open=False):
                         evidence_choice = gr.Radio(label="选择回答轮次", show_label=False,
                                                    choices=[], elem_id="evidence-choice")
-                    references = gr.Markdown("回答来源将在此展示。", elem_id="evidence-list")
+                    references = gr.Markdown(EMPTY_EVIDENCE, elem_id="evidence-list")
         with gr.Tab("查找原文") as search_tab:
-            gr.Markdown("按关键词直接查阅当前资料的原文片段。已入库资料可在本页离线检索。")
-            with gr.Row():
-                search_query = gr.Textbox(label="关键词", placeholder="例如：住宿报销、试用期")
-                search_scope = gr.Dropdown(label="资料范围", choices=[("全部资料", "")], value="")
-            with gr.Row():
-                search_btn = gr.Button("查找原文", variant="primary")
-                refresh_search_btn = gr.Button("刷新资料范围")
-            search_results = gr.Markdown(elem_id="search-results")
+            with gr.Column(elem_id="lookup"):
+                gr.Markdown("### 在本机查找原文")
+                with gr.Row():
+                    search_query = gr.Textbox(label="关键词", placeholder="例如：住宿报销、试用期", scale=2)
+                    search_scope = gr.Dropdown(label="资料范围", choices=[("全部资料", "")], value="")
+                with gr.Row():
+                    search_btn = gr.Button("查找原文", variant="primary")
+                    refresh_search_btn = gr.Button("刷新资料范围")
+                search_results = gr.Markdown(elem_id="search-results")
+        gr.Markdown(NOTICE, elem_classes="notice")
 
-    with gr.Group(visible=False) as admin_panel:
-        gr.Markdown("## 管理员控制台")
+    with gr.Accordion("管理员控制台", visible=False, open=False, elem_id="admin") as admin_panel:
         with gr.Tab("文档管理"):
             upload = gr.File(label="添加资料", file_count="multiple", file_types=[".txt", ".md", ".pdf", ".docx"])
             with gr.Row():
@@ -481,7 +518,7 @@ with gr.Blocks(title="企业知识库问答演示系统") as demo:
             export_btn = gr.Button("导出最近 10000 条日志")
             export_file = gr.File(label="导出文件")
 
-    login_event = login_btn.click(login, [username, password],
+    login_event = gr.on([login_btn.click, password.submit], login, [username, password],
                     [user_state, login_group, workspace, admin_panel, login_status, chatbot, answer_stats]).success(
         library, user_state, library_list
     )
@@ -502,16 +539,15 @@ with gr.Blocks(title="企业知识库问答演示系统") as demo:
     search_scope.input(lambda: "", outputs=search_results, concurrency_id="chat-actions")
     ask_inputs = [question, user_state, session_state]
     ask_outputs = [chatbot, references, answer_stats, evidence_history, evidence_choice]
-    ask_btn.click(ask, ask_inputs, [*ask_outputs, session_choice], concurrency_id="chat-actions").success(
-        lambda: "", outputs=question
-    )
-    question.submit(ask, ask_inputs, [*ask_outputs, session_choice], concurrency_id="chat-actions").success(
-        lambda: "", outputs=question
-    )
-    evidence_choice.input(select_evidence, [evidence_choice, evidence_history, user_state], references)
+    gr.on([ask_btn.click, question.submit], submit_question, ask_inputs,
+          [*ask_outputs, session_choice, question, ask_btn], show_progress="hidden",
+          concurrency_id="chat-actions", trigger_mode="once")
+    evidence_choice.input(select_evidence, [evidence_choice, evidence_history, user_state], references,
+                          concurrency_id="chat-actions")
     clear_btn.click(clear_chat, outputs=[*ask_outputs, session_state, session_choice, question], concurrency_id="chat-actions")
     session_choice.input(open_session, [session_choice, user_state], [*ask_outputs, session_state],
                            concurrency_id="chat-actions")
+    admin_panel.expand(refresh_documents, user_state, [delete_choice, document_table])
     upload_btn.click(upload_documents, [upload, user_state], [admin_message, delete_choice, document_table])
     refresh_btn.click(refresh_documents, [user_state], [delete_choice, document_table])
     seed_btn.click(seed_demo, [user_state], [admin_message, delete_choice, document_table])
@@ -546,5 +582,5 @@ if __name__ == "__main__":
                          (salt, digest))
         print(f"admin 新密码：{new_secret}")
     else:
-        demo.launch(inbrowser=True, server_name="127.0.0.1", theme=gr.themes.Soft(), css=WORKSPACE_CSS)
+        demo.launch(inbrowser=True, server_name="127.0.0.1", theme=THEME, css=WORKSPACE_CSS, footer_links=[])
 
