@@ -237,3 +237,20 @@ body.dark, .dark gradio-app { background: #10191f !important; }
 #workspace-grid .accordion button { border-radius: 10px; }
 #workspace-grid .accordion button:hover { background: var(--wash); }
 #workspace button.selected { color: var(--accent); border-color: var(--accent); }
+#revision-view { max-height: 460px; overflow: auto; overflow-wrap: anywhere; }
+#revision-view .revision-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+    gap: 10px;
+    margin-top: 14px;
+}
+#revision-view .revision-row div {
+    padding: 14px;
+    background: var(--wash);
+    border-radius: 10px;
+    border-left: 3px solid #cc8a43;
+    white-space: pre-wrap;
+    line-height: 1.75;
+}
+#revision-view .revision-row div + div { border-color: var(--accent); }
+#revision-view b { display: block; margin-bottom: 6px; }

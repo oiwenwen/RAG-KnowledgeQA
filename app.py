@@ -12,6 +12,7 @@ import gradio as gr
 from rag_system.config import settings
 from rag_system.retrieval import tokenize
 from rag_system.service import KnowledgeService
+from rag_system.versions import locate_sentence, number_changes, sentences
 
 service = KnowledgeService()
 first_admin = service.db.ensure_initial_admin()
@@ -58,10 +59,10 @@ def markdown_text(text: str) -> str:
     return re.sub(r"([\\`*_\[\]~|])", r"\\\1", escape(text))
 
 
-def highlight_evidence(content: str, answer: str, question: str, *, excerpt_only=False) -> str:
-    sentences = [s.strip() for s in re.findall(r"[^。！？；\n]+[。！？；]?", content) if s.strip()]
-    if not sentences:
-        return markdown_text(content)
+def evidence_sentence(content: str, answer: str, question: str) -> tuple[str, list[str]]:
+    candidates = sentences(content)
+    if not candidates:
+        return content, []
 
     def compact(value):
         return re.sub(r"\s+", "", value).casefold()
@@ -69,10 +70,14 @@ def highlight_evidence(content: str, answer: str, question: str, *, excerpt_only
     terms = re.findall(r"\d+(?:\.\d+)?\s*(?:元|天|小时|分钟|个月|学时|MB|GB|%)|[A-Za-z][A-Za-z0-9-]{2,}", answer)
     terms = list(dict.fromkeys(compact(term) for term in terms))
     query_terms = set(tokenize(question))
-    best = max(sentences, key=lambda sentence: (
+    best = max(candidates, key=lambda sentence: (
         sum(term in compact(sentence) for term in terms),
         len(query_terms.intersection(tokenize(sentence))),
     ))
+    return best, terms
+
+
+def highlight_sentence(best: str, terms: list[str]) -> str:
     matches = []
     for term in terms:
         pattern = r"\s*".join(re.escape(char) for char in term)
@@ -86,10 +91,48 @@ def highlight_evidence(content: str, answer: str, question: str, *, excerpt_only
                               for i, piece in enumerate(pieces))
     else:
         highlighted = f"**{markdown_text(best)}**"
-    if excerpt_only:
-        return highlighted
+    return highlighted
+
+
+def highlight_evidence(content: str, answer: str, question: str) -> str:
+    best, terms = evidence_sentence(content, answer, question)
+    if not best:
+        return ""
+    highlighted = highlight_sentence(best, terms)
     before, _, after = content.partition(best)
     return markdown_text(before) + highlighted + markdown_text(after)
+
+
+def version_note(source, sentence, active):
+    digest = source.get("sha256")
+    if not digest:
+        return "版本状态未知", ""
+    doc_id = source.get("document_id")
+    if not doc_id:
+        if any(doc["sha256"] == digest for doc in active.values()):
+            return "当前资料", ""
+        doc_id = service.db.previous_document_id(digest)
+    current = active.get(doc_id)
+    if not current:
+        return "历史快照 · 无法定位现行资料", ""
+    if current["sha256"] == digest:
+        return "当前资料", ""
+    chunks = service.db.document_text(doc_id, current["sha256"])
+    matched = locate_sentence(sentence, chunks)
+    label = f"**现行版本**　{markdown_text(current['filename'])} `{current['sha256'][:12]}`"
+    if matched is None:
+        note = "未能唯一匹配这条原文，请在现行资料中重新核对。"
+    else:
+        text, page = matched
+        if page:
+            label += f" · 第 {page} 页"
+        changes = number_changes(sentence, text)
+        if not changes:
+            note = "现行版本仍包含这句话。"
+        else:
+            summary = "、".join(f"{old} → {new}" for old, new in changes)
+            note = f"数字变化　**{summary}**\n\n> {markdown_text(text)}"
+    return "历史快照", f"\n\n{label}\n\n{note}"
 
 
 def render_sources(sources: list[dict] | None, answer: str, question: str) -> str:
@@ -97,7 +140,7 @@ def render_sources(sources: list[dict] | None, answer: str, question: str) -> st
         return "此回答产生于引用快照功能上线前，未保存当时的原文。"
     if not sources:
         return "暂无引用来源。"
-    active = {doc["sha256"] for doc in service.db.documents()}
+    active = {doc["id"]: doc for doc in service.db.documents()}
     lines = []
     cited = set(re.findall(r"\[(\d+)\]", answer))
     for i, source in enumerate(sources, 1):
@@ -107,16 +150,14 @@ def render_sources(sources: list[dict] | None, answer: str, question: str) -> st
         page = f" · 第 {source['page_number']} 页" if source.get("page_number") else ""
         score = source.get("rerank_score")
         metric = f"相似度 {score:.3f}" if score is not None else ""
-        excerpt = highlight_evidence(source["content"], answer, question, excerpt_only=True)
-        quote = f"> {excerpt}"
+        sentence, terms = evidence_sentence(source["content"], answer, question)
+        quote = f"> {highlight_sentence(sentence, terms)}"
         full_text = escape(source["content"]).replace("\n", "<br>")
         quote += f"\n\n<details><summary>查看完整片段</summary><div>{full_text}</div></details>"
         version = f" · 版本 `{source['sha256'][:12]}`" if source.get("sha256") else ""
-        digest = source.get("sha256")
-        status = ("当前资料" if digest in active else "历史快照 · 原版本当前不在库")
-        if not digest:
-            status = "版本状态未知"
-        lines.append(f"**[{i}] {markdown_text(source['filename'])}{page}**\n\n{status}{version}\n\n{quote}\n\n{metric}")
+        status, comparison = version_note(source, sentence, active)
+        lines.append(f"**[{i}] {markdown_text(source['filename'])}{page}**\n\n"
+                     f"{status}{version}\n\n{quote}{comparison}\n\n{metric}")
     return "\n\n".join(lines)
 
 
@@ -251,12 +292,35 @@ def delete_document(doc_id: str, user: dict):
     return result, choices, table
 
 
-def replace_document(doc_id, file, user):
+def preview_replacement(doc_id, file, user):
     current_user(user, admin=True)
     if not doc_id or not file:
         raise gr.Error("请选择要替换的文档并上传新版文件。")
     try:
-        release = service.replace_document(doc_id, file, user["id"])
+        preview, diff = service.preview_replacement(doc_id, file)
+    except Exception as exc:
+        raise gr.Error(f"无法预览：{exc}") from exc
+    heading = (f"<strong>{escape(preview['previous'])} → {escape(preview['filename'])}</strong>"
+               f"<p>旧版减少 {diff['removed']} 句 · 新版增加 {diff['added']} 句</p>")
+    rows = []
+    for before, after in diff["examples"]:
+        changes = number_changes(before, after)
+        if changes:
+            summary = "、".join(f"{old} → {new}" for old, new in changes)
+            rows.append(f"<p><strong>数字变化　{summary}</strong></p>")
+        rows.append(f'<div class="revision-row"><div><b>原文</b>{escape(before) or "—"}</div>'
+                    f'<div><b>新版</b>{escape(after) or "—"}</div></div>')
+    hint = ("按提取的正文分句，修改计为一删一增。最多显示前 20 处，每侧 800 字。"
+            if rows else "提取的正文未发现差异，请核对文件格式或版式。")
+    return preview, heading + f"<p>{hint}</p>" + "".join(rows)
+
+
+def replace_document(doc_id, file, user, preview=None):
+    current_user(user, admin=True)
+    if not doc_id or not file:
+        raise gr.Error("请选择要替换的文档并上传新版文件。")
+    try:
+        release = service.replace_document(doc_id, file, user["id"], preview=preview)
     except Exception as exc:
         raise gr.Error(f"发布失败，未切换文档：{exc}") from exc
     choices, table = refresh_documents(user)
@@ -504,7 +568,11 @@ with gr.Blocks(title="企业知识库") as demo:
                 delete_btn = gr.Button("删除文档", variant="stop")
             replacement = gr.File(label="所选文档的新版文件", type="filepath",
                                   file_types=[".txt", ".md", ".pdf", ".docx"])
-            replace_btn = gr.Button("替换所选文档并发布")
+            preview_state = gr.State(None)
+            with gr.Row():
+                preview_btn = gr.Button("预览正文变更")
+                replace_btn = gr.Button("替换所选文档并发布")
+            revision_view = gr.HTML(elem_id="revision-view")
         with gr.Tab("用户管理") as users_tab:
             with gr.Row():
                 new_username = gr.Textbox(label="用户名")
@@ -543,11 +611,12 @@ with gr.Blocks(title="企业知识库") as demo:
     library_refresh.click(library, [user_state, library_list], library_list, concurrency_id="chat-actions")
     reset_scope.click(library, user_state, library_list, concurrency_id="chat-actions")
     library_list.change(scope_label, library_list, scope_status, show_progress="hidden")
-    logout_btn.click(logout, outputs=[user_state, login_group, workspace, admin_panel, login_status,
+    logout_event = logout_btn.click(logout, outputs=[user_state, login_group, workspace, admin_panel, login_status,
                                      chatbot, answer_stats, references, question, password, session_state,
                                      evidence_history, evidence_choice, session_choice, new_password,
                                      reset_password_input, account_to_manage, user_message, user_table,
                                      search_query, search_scope, search_results, library_list], concurrency_id="chat-actions")
+    logout_event.success(lambda: (None, "", None), outputs=[preview_state, revision_view, replacement])
     search_inputs = [search_query, search_scope, user_state]
     search_btn.click(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
     search_query.submit(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
@@ -568,13 +637,18 @@ with gr.Blocks(title="企业知识库") as demo:
     session_choice.input(open_session, [session_choice, user_state], [*ask_outputs, session_state, library_list],
                            concurrency_id="chat-actions")
     admin_panel.expand(refresh_documents, user_state, [delete_choice, document_table])
+    preview_outputs = [preview_state, revision_view]
+    gr.on([delete_choice.change, replacement.change], lambda: (None, ""), outputs=preview_outputs,
+          concurrency_id="revisions", show_progress="hidden")
+    preview_btn.click(preview_replacement, [delete_choice, replacement, user_state], preview_outputs,
+                      concurrency_id="revisions")
     document_outputs = [admin_message, delete_choice, document_table]
     document_changes = [
         upload_btn.click(upload_documents, [upload, user_state], document_outputs),
         seed_btn.click(seed_demo, [user_state], document_outputs),
         delete_btn.click(delete_document, [delete_choice, user_state], document_outputs),
-        replace_btn.click(replace_document, [delete_choice, replacement, user_state],
-                          [*document_outputs, replacement]),
+        replace_btn.click(replace_document, [delete_choice, replacement, user_state, preview_state],
+                          [*document_outputs, replacement], concurrency_id="revisions"),
     ]
     for event in document_changes:
         event.success(library, [user_state, library_list], library_list, concurrency_id="chat-actions")

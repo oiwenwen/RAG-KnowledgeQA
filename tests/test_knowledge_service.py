@@ -9,6 +9,7 @@ from rag_system.database import Database
 from rag_system.documents import parse_document
 from rag_system.retrieval import RetrievalEngine
 from rag_system.service import KnowledgeService, SYSTEM_VERSION
+from rag_system.versions import locate_sentence, number_changes
 
 
 @pytest.fixture
@@ -84,10 +85,52 @@ def test_cache_follows_committed_updates_and_preserves_old_citations(knowledge, 
     assert service.retrieval_engine() is not engine
     assert service.db.conversation(user["id"], "old") == [old_turn]
     assert service.db.knowledge_releases()[0]["system_version"] == SYSTEM_VERSION
+    saved = json.loads(old_turn["snapshot"])[0]
+    assert saved["document_id"] == doc_id
+    assert service.db.previous_document_id(saved["sha256"]) == doc_id
+    latest = service.db.documents()[0]
+    texts = service.db.document_text(doc_id, latest["sha256"])
+    current, _ = locate_sentence(saved["content"], texts)
+    assert number_changes(saved["content"], current) == [("450", "500")]
+    assert not service.db.document_text(doc_id, saved["sha256"])
 
     writer.delete_document(doc_id)
     assert service.search_documents("住宿报销") == []
     assert service.db.conversation(user["id"], "old") == [old_turn]
+
+
+def test_preview_is_local_and_bound_to_both_versions(knowledge, tmp_path):
+    service, user = knowledge
+    original = tmp_path / "original.md"
+    original.write_text("住宿规定。其他城市每晚 450 元。", encoding="utf-8")
+    service.add_document(original, user["id"])
+    doc_id = service.db.documents()[0]["id"]
+    updated = tmp_path / "new.md"
+    updated.write_text("住宿规定。其他城市每晚 500 元。", encoding="utf-8")
+    files = set(service.uploads_dir.iterdir())
+    preview, diff = service.preview_replacement(doc_id, updated)
+    assert diff == {"added": 1, "removed": 1, "examples": [("其他城市每晚 450 元。", "其他城市每晚 500 元。")]}
+    assert not service.db.knowledge_releases()
+    assert set(service.uploads_dir.iterdir()) == files
+    changed = "住宿规定。其他城市每晚 520 元。"
+    updated.write_text(changed, encoding="utf-8")
+    with pytest.raises(ValueError, match="预览后资料已变化"):
+        service.replace_document(doc_id, updated, user["id"], preview=preview)
+    assert service.provider.embed_documents.call_count == 1
+    assert set(service.uploads_dir.iterdir()) == files
+    service.replace_document(doc_id, updated, user["id"])
+    updated.write_text("住宿规定。其他城市每晚 500 元。", encoding="utf-8")
+    with pytest.raises(ValueError, match="预览后资料已变化"):
+        service.replace_document(doc_id, updated, user["id"], preview=preview)
+    assert service.db.all_chunks()[0]["content"] == changed
+
+
+def test_version_alignment_avoids_ambiguous_or_rewritten_terms():
+    old = "其他城市每晚 450 元。"
+    candidates = [{"content": "其他城市每晚 500 元。其他城市每晚 550 元。", "page_number": 2}]
+    assert locate_sentence(old, candidates) is None
+    assert locate_sentence(old, [{"content": "一线城市每晚 600 元。", "page_number": 1}]) is None
+    assert number_changes("上限 600 元，其他 450 元。", "上限 600 元，其他 500 元。") == [("450", "500")]
 
 
 def test_existing_index_migrates_and_keyword_search_works_without_api(knowledge, tmp_path, monkeypatch):

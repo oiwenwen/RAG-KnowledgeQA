@@ -241,6 +241,24 @@ class Database:
                 ORDER BY r.id DESC LIMIT ?
             """, (limit,))]
 
+    def previous_document_id(self, digest: str) -> str | None:
+        """Recover the lineage of a pre-0.6 citation only when unambiguous."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT DISTINCT json_extract(previous_document, '$.id')
+                FROM knowledge_releases WHERE json_extract(previous_document, '$.sha256')=?
+                LIMIT 2
+            """, (digest,)).fetchall()
+        return rows[0][0] if len(rows) == 1 else None
+
+    def document_text(self, doc_id: str, digest: str) -> list[dict]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT c.content, c.page_number FROM chunks c
+                JOIN documents d ON c.document_id=d.id
+                WHERE d.id=? AND d.sha256=? ORDER BY c.ordinal
+            """, (doc_id, digest))]
+
     def delete_document(self, doc_id: str) -> str | None:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

@@ -17,9 +17,10 @@ from rag_system.database import Database
 from rag_system.documents import parse_document
 from rag_system.providers import DashScopeProvider, ModelProvider
 from rag_system.retrieval import RetrievalEngine, tokenize
+from rag_system.versions import compare_documents
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.5.0"
+SYSTEM_VERSION = "0.6.0"
 
 
 class KnowledgeService:
@@ -92,13 +93,43 @@ class KnowledgeService:
         Path(path).unlink(missing_ok=True)
         return "文档及其索引已删除。"
 
-    def replace_document(self, doc_id: str, source: str | Path, uploader_id: int) -> int:
+    def preview_replacement(self, doc_id: str, source: str | Path) -> tuple[dict, dict]:
+        source = Path(source)
+        with self.db.connect() as db:
+            current = db.execute("SELECT filename,stored_path,sha256 FROM documents WHERE id=?",
+                                 (doc_id,)).fetchone()
+        if not current:
+            raise ValueError("请选择现有文档。")
+        old = Path(current["stored_path"])
+        if not old.is_file() or old.resolve().parent != self.uploads_dir:
+            raise ValueError("当前原件不可用，请检查本地资料。")
+        with old.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != current["sha256"]:
+                raise ValueError("当前原件与入库版本不一致，无法对比。")
+        with self._stage_upload(source) as (candidate, digest):
+            try:
+                if digest == current["sha256"]:
+                    raise ValueError("新版内容与当前版本相同")
+                diff = compare_documents(old, candidate)
+                preview = {"id": doc_id, "old": current["sha256"], "new": digest,
+                           "filename": source.name, "previous": current["filename"]}
+                return preview, diff
+            finally:
+                candidate.unlink(missing_ok=True)
+
+    def replace_document(self, doc_id: str, source: str | Path, uploader_id: int,
+                         *, preview: dict | None = None) -> int:
         source = Path(source)
         with self.db.connect() as db:
             current = db.execute("SELECT sha256 FROM documents WHERE id=?", (doc_id,)).fetchone()
         if not current:
             raise ValueError("目标文档不存在")
         with self._stage_upload(source) as (destination, digest):
+            if preview is not None and (
+                preview["id"] != doc_id or preview["old"] != current["sha256"]
+                or preview["new"] != digest or preview["filename"] != source.name
+            ):
+                raise ValueError("预览后资料已变化，请重新对比。")
             if digest == current["sha256"]:
                 raise ValueError("新版内容与当前版本相同")
             return self.db.replace_document(
@@ -348,7 +379,8 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
         latency = int((time.perf_counter() - started) * 1000)
         if user is not None:
             snapshots = [
-                {key: item.get(key) for key in ("filename", "content", "page_number", "sha256", "rerank_score")}
+                {key: item.get(key) for key in ("document_id", "filename", "content", "page_number",
+                                                "sha256", "rerank_score")}
                 | {"citation": number}
                 for number, item in enumerate(retrieved, 1)
                 if answer != ABSTAIN_TEXT and str(number) in cited

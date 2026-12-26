@@ -42,7 +42,7 @@ def word_text(path: Path) -> str:
     return "\n".join(blocks)
 
 
-def parse_document(path: Path) -> list[tuple[str, int | None]]:
+def document_pages(path: Path) -> list[tuple[str, int | None]]:
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED:
         raise ValueError(f"不支持的格式：{suffix or '无扩展名'}")
@@ -54,6 +54,11 @@ def parse_document(path: Path) -> list[tuple[str, int | None]]:
     else:
         pages = [(word_text(path), None)]
 
+    return pages
+
+
+def parse_document(path: Path) -> list[tuple[str, int | None]]:
+    pages = document_pages(path)
     if settings.chunk_size < 1 or not 0 <= settings.chunk_overlap < settings.chunk_size:
         raise ValueError("分块配置无效：CHUNK_OVERLAP 必须小于 CHUNK_SIZE，且不为负数")
     # The splitters package can also initialize optional local model dependencies.
