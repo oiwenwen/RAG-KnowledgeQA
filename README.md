@@ -2,7 +2,7 @@
 
 ## 企业知识库演示版
 
-使用 Python 3.11，运行 `python -m pip install -r requirements.txt` 安装依赖。将 `.env.example` 复制为 `.env`，填入 DashScope API Key，再执行 `python app.py`。首次运行在终端显示随机管理员密码。默认仅监听本机 `127.0.0.1`。
+使用 Python 3.11，运行 `python -m pip install -r requirements.txt` 安装依赖。将 `.env.example` 复制为 `.env`，填入 DashScope API Key。Windows 下双击项目目录中的 `启动网页.bat`，也可运行 `python app.py`。首次运行在终端显示随机管理员密码。默认仅监听本机 `127.0.0.1`。
 
 如需找回管理员访问权限，关闭应用后运行 `python app.py --reset-admin-password`，在终端查看新密码。
 
