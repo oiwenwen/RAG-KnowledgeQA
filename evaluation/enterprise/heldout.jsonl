@@ -1,0 +1,30 @@
+{"id":"P01","type":"single","category":"identifier","question":"MX800 的视频通话最多能同时接几路？","expected_terms":["16 路"],"evidence":[{"file":"会议盒旗舰.md","term":"最多同时接入 16 路视频"}]}
+{"id":"P02","type":"single","category":"identifier","question":"我这台 mx 800 l 提示 V510，怎么重新连上？","expected_terms":["配对键","5 秒"],"evidence":[{"file":"会议盒便携.md","term":"长按配对键 5 秒重新配网"}]}
+{"id":"P03","type":"single","category":"identifier","question":"MX808 弹出 V501，应该如何处理？","expected_terms":["分辨率"],"evidence":[{"file":"会议盒基础.md","term":"切换为兼容分辨率后连接"}]}
+{"id":"P04","type":"single","category":"identifier","question":"AU36 橙灯一直亮是怎么回事？","expected_terms":["静音"],"evidence":[{"file":"拾音器圆形.md","term":"指示灯橙色常亮表示静音"}]}
+{"id":"P05","type":"single","category":"identifier","question":"拾音器 AU-36X 能听到多远？","expected_terms":["5 米"],"evidence":[{"file":"拾音器方形.md","term":"有效拾音半径 5 米"}]}
+{"id":"P06","type":"single","category":"identifier","question":"AU 63 如果充饱电可以工作几个小时？","expected_terms":["14 小时"],"evidence":[{"file":"拾音器长条.md","term":"满电续航 14 小时"}]}
+{"id":"P07","type":"single","category":"paraphrase","question":"我已经扫过桌牌，现在要去吃饭，共享座位最多可以帮我留几分钟？","expected_terms":["45 分钟"],"evidence":[{"file":"研发工位.md","term":"最长保留 45 分钟"}]}
+{"id":"P08","type":"single","category":"paraphrase","question":"视频会议厅不用了，最晚要在开会前多久退掉？","expected_terms":["4 小时"],"evidence":[{"file":"会议空间.md","term":"至少提前 4 小时在会务系统中撤销"}]}
+{"id":"P09","type":"single","category":"paraphrase","question":"工程机做完测试后接到通知，还有多长时间可以去拿回来？","expected_terms":["3 个工作日"],"evidence":[{"file":"样机送测.md","term":"在 3 个工作日内取回样机"}]}
+{"id":"P10","type":"single","category":"paraphrase","question":"园区的共享实验室每个月固定在哪个时间段不开放？","expected_terms":["第一个周五下午"],"evidence":[{"file":"实验室预约.md","term":"每月第一个周五下午停用维护"}]}
+{"id":"P11","type":"single","category":"paraphrase","question":"客户来我们园区做客，进门发的通行牌是什么颜色？","expected_terms":["橙色"],"evidence":[{"file":"园区访客.md","term":"橙色访客证"}]}
+{"id":"P12","type":"single","category":"paraphrase","question":"我想把 B 座那间能开视频会的大厅订下来，最早可以提前多久？","expected_terms":["14 天"],"evidence":[{"file":"会议空间.md","term":"最早可提前 14 天预约"}]}
+{"id":"P13","type":"multi","category":"cross_file","question":"接待客户来研发园，最迟要提前多久登记？他的车可以免费停多久？","expected_terms":["1 个工作日","2 小时"],"evidence":[{"file":"园区访客.md","term":"至少提前 1 个工作日在来访系统登记"},{"file":"园区停车.md","term":"免费停放 2 小时"}]}
+{"id":"P14","type":"multi","category":"cross_file","question":"合作方想参观共享实验室，一次能订多久？进了实验室要由哪位人员全程陪着？","expected_terms":["4 小时","实验室安全员"],"evidence":[{"file":"实验室预约.md","term":"单次最多使用 4 小时"},{"file":"园区访客.md","term":"访客全程由实验室安全员陪同"}]}
+{"id":"P15","type":"multi","category":"cross_file","question":"会议厅录制前要征得谁同意？录完发给合作单位还要谁审批？","expected_terms":["全体参会人","项目负责人","保密专员"],"evidence":[{"file":"会议空间.md","term":"取得全体参会人同意"},{"file":"资料外发.md","term":"项目负责人与保密专员的双重批准"}]}
+{"id":"P16","type":"multi","category":"cross_file","question":"样机送测需要附什么材料？给合作方发测试报告的下载链接能用多久？","expected_terms":["样机清单","测试计划","72 小时"],"evidence":[{"file":"样机送测.md","term":"提交样机清单和测试计划"},{"file":"资料外发.md","term":"外发链接有效期为 72 小时"}]}
+{"id":"P17","type":"multi","category":"cross_file","question":"客户现场演示时，研发样机通常能借几天？同一天领的普通会议设备几点前要还？","expected_terms":["5 个自然日","18 点"],"evidence":[{"file":"样机外借.md","term":"常规外借期限为 5 个自然日"},{"file":"会务报修.md","term":"借用当天 18 点前归还"}]}
+{"id":"P18","type":"multi","category":"cross_file","question":"共享工位、小型讨论室和视频会议厅都没签到，三者分别会等多少分钟再释放？","expected_terms":["20 分钟","10 分钟","15 分钟"],"evidence":[{"file":"研发工位.md","term":"20 分钟仍未签到"},{"file":"会议空间.md","term":"开始后 10 分钟自动释放"},{"file":"会议空间.md","term":"15 分钟未签到将释放场地"}]}
+{"id":"P19","type":"multi","category":"cross_file","question":"MX800 和 MX800L 各需要几伏的电源？","expected_terms":["24 伏","12 伏"],"evidence":[{"file":"会议盒旗舰.md","term":"电源规格为 24 伏"},{"file":"会议盒便携.md","term":"电源规格为 12 伏"}]}
+{"id":"P20","type":"multi","category":"cross_file","question":"MX808 报 V510 先怎么处理？试过还不行，联系哪个内线？","expected_terms":["同步时钟","6721"],"evidence":[{"file":"会议盒基础.md","term":"重新同步时钟"},{"file":"会务报修.md","term":"内线 6721"}]}
+{"id":"P21","type":"multi","category":"cross_file","question":"AU-36 和 AU-36X 亮橙色常亮灯各是什么意思？","expected_terms":["静音","配对"],"evidence":[{"file":"拾音器圆形.md","term":"橙色常亮表示静音"},{"file":"拾音器方形.md","term":"橙色常亮表示正在配对"}]}
+{"id":"P22","type":"multi","category":"cross_file","question":"我借到 AU-63，随附的包是什么颜色？找前台借时要出示什么证件？","expected_terms":["蓝色","员工卡"],"evidence":[{"file":"拾音器长条.md","term":"蓝色收纳包"},{"file":"会务报修.md","term":"领用人出示员工卡"}]}
+{"id":"P23","type":"multi","category":"cross_file","question":"客户自驾来研发园，临时车位在哪儿，到了以后去哪儿换证？","expected_terms":["P3","东门"],"evidence":[{"file":"园区停车.md","term":"南区 P3 停车场"},{"file":"园区访客.md","term":"东门服务台换领"}]}
+{"id":"P24","type":"multi","category":"cross_file","question":"同一台工程样机先带给客户看、归还后再送到园区测试中心。外借要谁批准，送测由谁签收？","expected_terms":["项目经理","资产管理员","测试负责人"],"evidence":[{"file":"样机外借.md","term":"项目经理和资产管理员共同批准"},{"file":"样机送测.md","term":"测试负责人签收"}]}
+{"id":"P25","type":"unanswerable","category":"missing","question":"MX800L 保修期满后更换电池多少钱？","expected_terms":[],"evidence":[]}
+{"id":"P26","type":"unanswerable","category":"missing","question":"AU-36X 裸机重多少克？","expected_terms":[],"evidence":[]}
+{"id":"P27","type":"unanswerable","category":"missing","question":"视频会议厅的场地费一小时多少？","expected_terms":[],"evidence":[]}
+{"id":"P28","type":"unanswerable","category":"missing","question":"样机在客户现场丢失，借用人按原价的百分之几赔偿？","expected_terms":[],"evidence":[]}
+{"id":"P29","type":"unanswerable","category":"missing","question":"访客的车免费时段过了，之后每小时收费多少元？","expected_terms":[],"evidence":[]}
+{"id":"P30","type":"unanswerable","category":"missing","question":"研发园共享实验室管理员的姓名是什么？","expected_terms":[],"evidence":[]}

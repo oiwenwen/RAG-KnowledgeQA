@@ -1,0 +1,30 @@
+{"id":"W01","type":"single","category":"identifier","question":"PD710 能存多少笔没传上去的扫码数据？","expected_terms":["800 条"],"evidence":[{"file":"手持机标准款.md","term":"离线模式最多缓存 800 条扫描记录"}]}
+{"id":"W02","type":"single","category":"identifier","question":"设备背面写的是 pd 710 c，应该配哪种座充？","expected_terms":["BC12C"],"evidence":[{"file":"手持机防寒款.md","term":"本机使用 BC12C 充电座"}]}
+{"id":"W03","type":"single","category":"identifier","question":"PD701 满电后连续用多久？","expected_terms":["11 小时"],"evidence":[{"file":"手持机轻便款.md","term":"满电连续扫码续航 11 小时"}]}
+{"id":"W04","type":"single","category":"identifier","question":"LP420 报 E217 后补好纸，还要按哪个键多久？","expected_terms":["进纸键","3 秒"],"evidence":[{"file":"热敏打印甲.md","term":"长按进纸键 3 秒"}]}
+{"id":"W05","type":"single","category":"identifier","question":"LP-420S 出现 E271 怎么办？","expected_terms":["暂停","更换切刀组件"],"evidence":[{"file":"热敏打印乙.md","term":"暂停任务并更换切刀组件"}]}
+{"id":"W06","type":"single","category":"identifier","question":"打印机 LP 402 买多宽的纸？","expected_terms":["100 毫米"],"evidence":[{"file":"面单打印.md","term":"100 毫米宽热敏面单"}]}
+{"id":"W07","type":"single","category":"paraphrase","question":"清点库存时没网，恢复连接后纸上那批数据最晚多久要录进去？","expected_terms":["4 小时"],"evidence":[{"file":"盘点规则.md","term":"网络恢复后交接班组须在 4 小时内补录"}]}
+{"id":"W08","type":"single","category":"paraphrase","question":"客户退来的机器上那串序号跟订单对不上，谁接手？","expected_terms":["售后稽核岗"],"evidence":[{"file":"退回验收.md","term":"序列号与订单不符时，转交售后稽核岗"}]}
+{"id":"W09","type":"single","category":"paraphrase","question":"冷藏车送来的整箱货偏热，先往哪里放？","expected_terms":["蓝色隔离区"],"evidence":[{"file":"冷藏到货.md","term":"超出范围的整箱货物移到蓝色隔离区"}]}
+{"id":"W10","type":"single","category":"paraphrase","question":"复盘后同一货号在一个库位少了四个，找谁签字？","expected_terms":["区域经理"],"evidence":[{"file":"盘点规则.md","term":"超过 3 件由区域经理审批"}]}
+{"id":"W11","type":"single","category":"paraphrase","question":"已经把箱子封好了，买家想改收货地点，谁能同意打开？","expected_terms":["配送主管"],"evidence":[{"file":"出库复核.md","term":"配送主管批准拆封"}]}
+{"id":"W12","type":"single","category":"paraphrase","question":"年终大盘点结束，库位要恢复正常使用得谁签名？","expected_terms":["财务监盘人"],"evidence":[{"file":"盘点规则.md","term":"财务监盘人签字才能解除库位锁定"}]}
+{"id":"W13","type":"multi","category":"cross_file","question":"常温货物到松桥库时应该走哪个门？拍下的签收照片要留多久？","expected_terms":["北门","180 天"],"evidence":[{"file":"入库交接.md","term":"松桥库北门"},{"file":"收货影像.md","term":"签收照片与破损照片存入仓储系统的到货档案，保留 180 天"}]}
+{"id":"W14","type":"multi","category":"cross_file","question":"同一辆冷藏车既少送两箱，又缺了温度记录。这两种问题分别要在多久内填单？","expected_terms":["2 小时","20 分钟"],"evidence":[{"file":"冷藏到货.md","term":"到货后 20 分钟内创建冷链异常单"},{"file":"冷藏到货.md","term":"沿用常温件的差异单时限"},{"file":"入库交接.md","term":"签收后 2 小时内填写差异单"}]}
+{"id":"W15","type":"multi","category":"cross_file","question":"客户退回货物之后，仓库什么时候要看完外观？验收合格后财务又有几天发起退款？","expected_terms":["24 小时","3 个工作日"],"evidence":[{"file":"退回验收.md","term":"签收后 24 小时内完成外观检查"},{"file":"退款结算.md","term":"财务在 3 个工作日内发起原路退款"}]}
+{"id":"W16","type":"multi","category":"cross_file","question":"松桥库的常温件外箱压坏涉及运输责任，索赔的截止时间是什么？承运商想看收货照片要谁批准？","expected_terms":["48 小时","合规专员"],"evidence":[{"file":"承运索赔.md","term":"签收后 48 小时内向承运商提交索赔申请"},{"file":"收货影像.md","term":"由合规专员审批"}]}
+{"id":"W17","type":"multi","category":"cross_file","question":"冷藏货进松桥库跟发出装车各用几号月台？","expected_terms":["三号","四号"],"evidence":[{"file":"冷藏到货.md","term":"三号月台交货"},{"file":"出库复核.md","term":"四号月台出库"}]}
+{"id":"W18","type":"multi","category":"cross_file","question":"PD710C 从冷库拿出来要晾多久才能充电？如果屏幕裂了，应该把机器交给谁？","expected_terms":["15 分钟","设备管理员"],"evidence":[{"file":"手持机防寒款.md","term":"静置 15 分钟"},{"file":"终端借还.md","term":"向设备管理员交付故障机"}]}
+{"id":"W19","type":"multi","category":"cross_file","question":"PD710 和 PD710C 用的充电座型号分别是什么？","expected_terms":["BC12","BC12C"],"evidence":[{"file":"手持机标准款.md","term":"本机使用 BC12 充电座"},{"file":"手持机防寒款.md","term":"本机使用 BC12C 充电座"}]}
+{"id":"W20","type":"multi","category":"cross_file","question":"PD701 扫码枪亮黄灯先查什么？要换备用机找谁同意？","expected_terms":["扫描窗","当班组长"],"evidence":[{"file":"手持机轻便款.md","term":"屏幕闪烁黄灯时检查扫描窗"},{"file":"终端借还.md","term":"须经当班组长批准"}]}
+{"id":"W21","type":"multi","category":"cross_file","question":"LP-420 和 LP-420S 都报 E271，这两台分别怎么处理？","expected_terms":["纸屑","更换切刀组件"],"evidence":[{"file":"热敏打印甲.md","term":"清理切刀附近的纸屑"},{"file":"热敏打印乙.md","term":"更换切刀组件"}]}
+{"id":"W22","type":"multi","category":"cross_file","question":"常温货到仓和出仓时分别用哪个门和哪个装车月台？","expected_terms":["北门","二号"],"evidence":[{"file":"入库交接.md","term":"松桥库北门"},{"file":"出库复核.md","term":"二号月台装车"}]}
+{"id":"W23","type":"multi","category":"cross_file","question":"对比一下松桥库常温货的签收照片和装车照片需要各留多少天。","expected_terms":["180 天","60 天"],"evidence":[{"file":"收货影像.md","term":"保留 180 天"},{"file":"出库复核.md","term":"出库装车照片保留 60 天"}]}
+{"id":"W24","type":"multi","category":"cross_file","question":"退回商品要从哪道门交接？如果原支付账户已经销户，改收款账户得带哪些资料？","expected_terms":["西门","同名账户证明","变更申请"],"evidence":[{"file":"退回验收.md","term":"松桥库西门"},{"file":"退款结算.md","term":"提交同名账户证明及变更申请"}]}
+{"id":"W25","type":"unanswerable","category":"missing","question":"PD710C 的采购含税单价是多少？","expected_terms":[],"evidence":[]}
+{"id":"W26","type":"unanswerable","category":"missing","question":"LP-420S 的保修期有几年？","expected_terms":[],"evidence":[]}
+{"id":"W27","type":"unanswerable","category":"missing","question":"松桥库冷藏区有多少个固定库位？","expected_terms":[],"evidence":[]}
+{"id":"W28","type":"unanswerable","category":"missing","question":"承运商弄坏常温货，约定赔偿货值的百分之几？","expected_terms":[],"evidence":[]}
+{"id":"W29","type":"unanswerable","category":"missing","question":"退货退款从财务发起到银行实际入账，保证最多几个小时？","expected_terms":[],"evidence":[]}
+{"id":"W30","type":"unanswerable","category":"missing","question":"仓储设备管理员的手机号码是多少？","expected_terms":[],"evidence":[]}

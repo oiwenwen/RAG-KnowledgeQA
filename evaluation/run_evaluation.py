@@ -18,9 +18,11 @@ from rag_system.database import Database
 from rag_system.documents import parse_document
 from rag_system.retrieval import RetrievalEngine
 from rag_system.service import ABSTAIN_TEXT, SYSTEM_VERSION, KnowledgeService
+from evaluation.embedding_cache import cached_vectors
 
 
 MODES = ("vector", "bm25", "hybrid", "hybrid_rerank")
+ENTERPRISE = ROOT / "evaluation" / "enterprise"
 
 
 def evidence_coverage(results: list[dict], question: dict) -> tuple[float | None, float | None]:
@@ -41,8 +43,10 @@ def evidence_coverage(results: list[dict], question: dict) -> tuple[float | None
     return sum(rank > 0 for rank in ranks) / len(ranks), sum(ranks) / len(ranks)
 
 
-def prepare_demo(directory: str | None) -> tuple[KnowledgeService | None, RetrievalEngine]:
+def prepare_demo(directory: str | None, *, expanded=False) -> tuple[KnowledgeService | None, RetrievalEngine]:
     paths = sorted((ROOT / "demo_data").glob("*.md"))
+    if expanded:
+        paths.extend(sorted((ENTERPRISE / "documents").glob("*.md")))
     if directory is not None:
         service = KnowledgeService(database=Database(Path(directory) / "knowledge.db"))
         service.db.ensure_initial_admin()
@@ -58,6 +62,29 @@ def prepare_demo(directory: str | None) -> tuple[KnowledgeService | None, Retrie
             chunks.append({"filename": path.name, "content": content, "sha256": digest,
                            "ordinal": ordinal, "page_number": page_number})
     return None, RetrievalEngine(chunks)
+
+
+def validate_labels(questions, chunks):
+    ids = set()
+    for item in questions:
+        if item["id"] in ids or not item["question"].strip():
+            raise ValueError(f"重复编号或空问题 {item['id']}")
+        ids.add(item["id"])
+        missing = item["type"] == "unanswerable"
+        if missing != (not item["evidence"]) or missing != (not item["expected_terms"]):
+            raise ValueError(f"题型与标注不一致 {item['id']}")
+        if item.get("category") == "cross_file" and len({e["file"] for e in item["evidence"]}) < 2:
+            raise ValueError(f"跨文件题至少需要两个文件 {item['id']}")
+        if not missing and (any(not e["term"].strip() for e in item["evidence"])
+                            or evidence_coverage(chunks, item)[0] != 1.0):
+            raise ValueError(f"标注原文在当前切分结果中不完整 {item['id']}")
+
+
+def retrieve_mode(engine, question, vector, mode, top_k):
+    return engine.retrieve(
+        question, vector, mode="hybrid" if mode == "hybrid_rerank" else mode,
+        rerank=(mode == "hybrid_rerank"), top_k=top_k, threshold=settings.similarity_threshold,
+    )
 
 
 def evaluate_generation(service: KnowledgeService, question: dict) -> dict:
@@ -80,7 +107,25 @@ def evaluate_generation(service: KnowledgeService, question: dict) -> dict:
     }
 
 
-def evaluate(questions, engine, service, modes, generate) -> dict:
+def retrieval_summary(rows):
+    scored = [r for r in rows if r["evidence_recall"] is not None]
+    return {
+        "hit_at_1": average(scored, "hit_at_1"),
+        "evidence_recall_at_k": average(scored, "evidence_recall"),
+        "evidence_mrr": average(scored, "evidence_mrr"),
+        "all_evidence_hit_rate_at_k": average(scored, "all_evidence_hit"),
+        "mean_latency_ms": average(rows, "latency_ms"),
+        "mean_local_retrieval_ms": average(rows, "local_retrieval_ms"),
+        "answerable_questions": len(scored),
+    }
+
+
+def average(records, field):
+    values = [r[field] for r in records if r[field] is not None]
+    return round(sum(values) / len(values), 4) if values else None
+
+
+def evaluate(questions, engine, service, modes, generate, query_vectors=None) -> dict:
     outputs = {mode: [] for mode in modes}
     generation_results = []
     needs_vector = any(mode != "bm25" for mode in modes)
@@ -88,24 +133,26 @@ def evaluate(questions, engine, service, modes, generate) -> dict:
     for idx, question in enumerate(questions, 1):
         vector = None
         embed_ms = 0.0
-        if needs_vector:
+        if query_vectors is not None:
+            vector = query_vectors[idx - 1]
+        elif needs_vector:
             started = time.perf_counter()
             vector = service.provider.embed_query(question["question"])
             embed_ms = (time.perf_counter() - started) * 1000
         for mode in outputs:
             started = time.perf_counter()
-            results = engine.retrieve(
-                question["question"], vector, mode="hybrid" if mode == "hybrid_rerank" else mode,
-                rerank=(mode == "hybrid_rerank"),
-                top_k=settings.top_k, threshold=settings.similarity_threshold,
-            )
+            results = retrieve_mode(engine, question["question"], vector, mode, settings.top_k)
             local_ms = (time.perf_counter() - started) * 1000
             coverage, reciprocal_rank = evidence_coverage(results, question)
+            first, _ = evidence_coverage(results[:1], question)
+            cached = query_vectors is not None and mode != "bm25"
             outputs[mode].append({
                 "id": question["id"], "type": question["type"],
+                "category": question.get("category", question["type"]),
+                "hit_at_1": first > 0 if first is not None else None,
                 "evidence_recall": coverage, "evidence_mrr": reciprocal_rank,
                 "all_evidence_hit": coverage == 1.0 if coverage is not None else None,
-                "latency_ms": round(local_ms + (0.0 if mode == "bm25" else embed_ms), 3),
+                "latency_ms": None if cached else round(local_ms + (0.0 if mode == "bm25" else embed_ms), 3),
                 "local_retrieval_ms": round(local_ms, 3),
                 "retrieved": [{key: row[key] for key in ("filename", "ordinal", "page_number")} for row in results],
             })
@@ -113,26 +160,18 @@ def evaluate(questions, engine, service, modes, generate) -> dict:
             generation_results.append(evaluate_generation(service, question))
         print(f"[{idx:02d}/{len(questions)}] {question['id']} complete", flush=True)
 
-    def average(records, field):
-        values = [r[field] for r in records if r[field] is not None]
-        return round(sum(values) / len(values), 4) if values else None
-
-    summary = {
-        mode: {
-            "evidence_recall_at_k": average(rows, "evidence_recall"),
-            "evidence_mrr": average(rows, "evidence_mrr"),
-            "all_evidence_hit_rate_at_k": average(rows, "all_evidence_hit"),
-            "mean_latency_ms": average(rows, "latency_ms"),
-            "mean_local_retrieval_ms": average(rows, "local_retrieval_ms"),
-            "answerable_questions": sum(r["evidence_recall"] is not None for r in rows),
-        }
+    summary = {mode: retrieval_summary(rows) for mode, rows in outputs.items()}
+    result = {"summary": summary, "retrieval_details": outputs}
+    result["by_category"] = {
+        mode: {category: retrieval_summary([r for r in rows if r["category"] == category])
+               for category in sorted({r["category"] for r in rows})}
         for mode, rows in outputs.items()
     }
-    result = {"summary": summary, "retrieval_details": outputs}
     if generate:
         answerable = [r for r in generation_results if r["type"] != "unanswerable"]
         unanswerable = [r for r in generation_results if r["type"] == "unanswerable"]
         result["generation_summary"] = {
+            "mode": "hybrid_rerank",
             "answer_term_accuracy": average(answerable, "answer_correct_by_terms"),
             "citation_valid_rate": average(answerable, "citation_valid"),
             "cited_evidence_recall": average(answerable, "cited_evidence_recall"),
@@ -144,23 +183,46 @@ def evaluate(questions, engine, service, modes, generate) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the reproducible RAG evaluation set")
-    parser.add_argument("--questions", type=Path, default=ROOT / "evaluation" / "questions.jsonl")
+    parser.add_argument("--questions", type=Path)
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
-    parser.add_argument("--demo-corpus", action="store_true", help="use the bundled, isolated demo documents")
+    corpus = parser.add_mutually_exclusive_group()
+    corpus.add_argument("--demo-corpus", action="store_true", help="use the bundled, isolated demo documents")
+    corpus.add_argument("--enterprise", choices=("dev", "heldout", "original"),
+                        help="use the expanded corpus with development, held-out or original questions")
+    parser.add_argument("--cache-embeddings", action="store_true",
+                        help="reuse batched vectors locally for bundled retrieval comparisons only")
     parser.add_argument("--generate", action="store_true", help="also call the generation API for all questions")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "evaluation_results.json")
     args = parser.parse_args()
 
-    questions_data = args.questions.read_bytes()
+    bundled = bool(args.demo_corpus or args.enterprise)
+    if args.enterprise and args.questions:
+        parser.error("--enterprise selects a fixed set of questions")
+    if args.cache_embeddings and (not bundled or args.questions or args.generate):
+        parser.error("--cache-embeddings is only for built-in retrieval sets without --generate")
+    question_path = args.questions or ROOT / "evaluation" / "questions.jsonl"
+    if args.enterprise in ("dev", "heldout"):
+        question_path = ENTERPRISE / f"{args.enterprise}.jsonl"
+    questions_data = question_path.read_bytes()
     questions = [json.loads(line) for line in questions_data.decode("utf-8-sig").splitlines() if line.strip()]
     if not questions:
         raise SystemExit("The evaluation set is empty.")
     needs_provider = args.generate or any(mode != "bm25" for mode in args.modes)
-    directory_context = TemporaryDirectory(prefix="rag-evaluation-") if args.demo_corpus and needs_provider else nullcontext()
+    live = bundled and needs_provider and not args.cache_embeddings
+    directory_context = TemporaryDirectory(prefix="rag-evaluation-") if live else nullcontext()
     with directory_context as directory:
         started = time.perf_counter()
-        if args.demo_corpus:
-            service, engine = prepare_demo(directory)
+        query_vectors = None
+        if bundled:
+            service, engine = prepare_demo(directory, expanded=bool(args.enterprise))
+            if not args.questions:
+                validate_labels(questions, engine.chunks)
+            if args.cache_embeddings and needs_provider:
+                texts = [row["content"] for row in engine.chunks] + [q["question"] for q in questions]
+                vectors = cached_vectors(texts)
+                for row, value in zip(engine.chunks, KnowledgeService._normalize(vectors[:len(engine.chunks)])):
+                    row["vector"] = value
+                query_vectors = vectors[len(engine.chunks):]
         else:
             service = KnowledgeService()
             engine = service.retrieval_engine()
@@ -174,22 +236,23 @@ def main() -> None:
             dimension = engine.vectors[1].d
             index_ms = (time.perf_counter() - started) * 1000
 
-        result = evaluate(questions, engine, service, args.modes, args.generate)
-        if args.generate and not args.demo_corpus and service.retrieval_engine() is not engine:
+        result = evaluate(questions, engine, service, args.modes, args.generate, query_vectors)
+        if args.generate and not bundled and service.retrieval_engine() is not engine:
             raise SystemExit("The knowledge base changed during evaluation. Re-run with a fixed corpus.")
         documents = sorted({(row["filename"], row["sha256"]) for row in engine.chunks})
         result["configuration"] = {
             "system_version": SYSTEM_VERSION,
             "questions_sha256": hashlib.sha256(questions_data).hexdigest(),
-            "question_count": len(questions), "corpus": "demo" if args.demo_corpus else "workspace",
+            "question_count": len(questions), "corpus": "enterprise" if args.enterprise else "demo" if bundled else "workspace",
+            "split": args.enterprise, "cached_embeddings": query_vectors is not None,
             "documents": [{"filename": name, "sha256": digest} for name, digest in documents],
             "chunk_count": len(engine.chunks), "top_k": settings.top_k,
             "similarity_threshold": settings.similarity_threshold,
             "embedding_model_config": settings.embedding_model if needs_provider else None,
             "embedding_dimension": dimension,
             "generation_model": settings.generation_model if args.generate else None,
-            "chunk_size": settings.chunk_size if args.demo_corpus else None,
-            "chunk_overlap": settings.chunk_overlap if args.demo_corpus else None,
+            "chunk_size": settings.chunk_size if bundled else None,
+            "chunk_overlap": settings.chunk_overlap if bundled else None,
             "corpus_setup_ms": round(corpus_ms, 3),
             "vector_index_build_ms": round(index_ms, 3) if index_ms is not None else None,
         }

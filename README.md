@@ -68,6 +68,21 @@ python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --output 
 
 脚本对每题自带的相关与不相关段落做排序，统计 Top-1、Top-5 命中率及证据召回率。报告采用固定候选池，不能用于推断全库检索或正式 RGB 生成成绩。
 
+### 扩展企业资料对照实验
+
+原 55 题和三份演示资料保持独立。扩展评测额外加载 [53 份模拟企业资料](evaluation/enterprise/documents)，用仓储组 30 题调试、研发园组 30 题留出验证，再用原 55 题检查资料增多后的表现。普通界面的导入按钮不导入这些干扰资料。每次使用相同的切分、向量和题目比较排序方法。
+
+```powershell
+python -X utf8 evaluation/run_evaluation.py --enterprise dev --cache-embeddings --output data/evaluation/dev.json
+python -X utf8 evaluation/run_evaluation.py --enterprise heldout --cache-embeddings --output data/evaluation/heldout.json
+python -X utf8 evaluation/run_evaluation.py --enterprise original --cache-embeddings --output data/evaluation/original.json
+python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --compare-sample 30 --output data/evaluation/rgb30.json
+```
+
+- 前三条命令仅测检索。删除 `--cache-embeddings` 并加 `--modes bm25` 可离线运行。若要验证当前默认问答链路，将 `--cache-embeddings` 换为 `--generate`，会使用临时库并实际调用百炼嵌入和生成服务。生成只测默认策略，每题生成一次。
+- 带缓存或 RGB 抽样的命令首次会将对应问题及正文发送给百炼做嵌入，请仅使用公开或模拟数据。向量缓存位于 `data/evaluation/embeddings.sqlite3`，按端点、模型名与文本区分。模型同名升级时如需重新测量，先将缓存文件改名。缓存运行仅比较本地检索耗时。
+- RGB 对照按题号字符串的 SHA-256 升序取前 N 题，每题保持其原有候选池。原有离线命令不请求模型。指标口径与实测记录见 [扩展评测说明](evaluation/enterprise/README.md)。
+
 每次关键改动、排错及实测数据见 [研发记录](evaluation/development-log.md)。
 
 <details>

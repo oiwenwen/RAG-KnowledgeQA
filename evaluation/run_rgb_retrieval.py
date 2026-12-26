@@ -1,4 +1,4 @@
-"""Offline retrieval evaluation on the labeled passages supplied with RGB Chinese."""
+"""BM25 offline, or compare methods on a deterministic RGB Chinese sample."""
 from __future__ import annotations
 
 import argparse
@@ -10,16 +10,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from rag_system.retrieval import KeywordIndex
-from rag_system.service import SYSTEM_VERSION
+from evaluation.embedding_cache import cached_vectors
+from evaluation.run_evaluation import MODES, retrieve_mode
+from rag_system.config import settings
+from rag_system.retrieval import KeywordIndex, RetrievalEngine
+from rag_system.service import KnowledgeService, SYSTEM_VERSION
 
 
 def passage_set(passages: list[str]) -> set[str]:
     return {" ".join(passage.split()) for passage in passages if passage.strip()}
 
 
-def evaluate_case(record: dict, top_k: int) -> dict:
-    query = record["query"]
+def candidate_pool(record: dict):
     positive = passage_set(record["positive"])
     negative = passage_set(record["negative"])
     conflicts = positive & negative
@@ -29,38 +31,50 @@ def evaluate_case(record: dict, top_k: int) -> dict:
     details = {"id": record["id"], "candidate_count": len(candidates),
                "relevant_count": len(relevant), "conflicting_passages": len(conflicts)}
     if not relevant or not (negative - conflicts):
-        return details | {"skipped": "requires both relevant and nonrelevant passages"}
+        details["skipped"] = "requires both relevant and nonrelevant passages"
+    return candidates, relevant, details
 
-    ranking = KeywordIndex(candidates).search(query, top_k)
-    hits = [rank for rank, (index, _) in enumerate(ranking, 1) if candidates[index] in relevant]
+
+def score(details, relevant, ranked):
+    hits = [rank for rank, text in enumerate(ranked, 1) if text in relevant]
     return details | {"relevant_ranks": hits, "recall_at_k": len(hits) / len(relevant),
                       "reciprocal_rank_at_k": 1 / hits[0] if hits else 0.0}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate BM25 against the labeled RGB Chinese candidate pools")
-    parser.add_argument("input", type=Path, help="path to RGB data/zh_refine.json")
-    parser.add_argument("--top-k", type=int, default=5)
-    parser.add_argument("--output", type=Path, default=ROOT / "data" / "rgb_retrieval_results.json")
-    args = parser.parse_args()
-    if args.top_k < 1:
-        parser.error("--top-k must be positive")
+def evaluate_case(record: dict, top_k: int) -> dict:
+    candidates, relevant, details = candidate_pool(record)
+    if "skipped" in details:
+        return details
+    ranking = KeywordIndex(candidates).search(record["query"], top_k)
+    return score(details, relevant, [candidates[i] for i, _ in ranking])
 
-    raw = args.input.read_bytes()
-    rows = []
-    for line_number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
-        if not line.strip():
+
+def compare_sample(records, count, top_k):
+    sample = sorted(records, key=lambda r: hashlib.sha256(str(r["id"]).encode()).digest())[:count]
+    pools = [(r["query"], *candidate_pool(r)) for r in sample]
+    texts = list(dict.fromkeys(t for query, pool, _, meta in pools if "skipped" not in meta
+                               for t in [query, *pool]))
+    vectors = dict(zip(texts, cached_vectors(texts)))
+    rows = {mode: [] for mode in MODES}
+    for query, candidates, relevant, details in pools:
+        if "skipped" in details:
+            for output in rows.values():
+                output.append(details)
             continue
-        try:
-            rows.append(evaluate_case(json.loads(line), args.top_k))
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            parser.error(f"Invalid RGB record on line {line_number}: {exc}")
+        normalized = KnowledgeService._normalize([vectors[t] for t in candidates])
+        engine = RetrievalEngine([{"content": t, "vector": v} for t, v in zip(candidates, normalized)])
+        for mode in MODES:
+            ranked = retrieve_mode(engine, query, vectors[query], mode, top_k)
+            rows[mode].append(score(details, relevant, [r["content"] for r in ranked]))
+    return rows
+
+
+def summarize(rows):
     scored = [row for row in rows if "skipped" not in row]
     if not scored:
-        parser.error("The dataset has no eligible questions")
-
+        raise ValueError("The dataset has no eligible questions")
     count = len(scored)
-    summary = {
+    return {
         "dataset_questions": len(rows), "scored_questions": count, "skipped_questions": len(rows) - count,
         "conflicting_passages": sum(row["conflicting_passages"] for row in rows),
         "mean_candidate_count": round(sum(row["candidate_count"] for row in scored) / count, 2),
@@ -69,14 +83,53 @@ def main() -> None:
         "mean_recall_at_k": round(sum(row["recall_at_k"] for row in scored) / count, 4),
         "mean_reciprocal_rank_at_k": round(sum(row["reciprocal_rank_at_k"] for row in scored) / count, 4),
     }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate BM25 against the labeled RGB Chinese candidate pools")
+    parser.add_argument("input", type=Path, help="path to RGB data/zh_refine.json")
+    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument("--compare-sample", type=int,
+                        help="send N public RGB questions and their passages to the embedding API, reuse cache")
+    parser.add_argument("--output", type=Path, default=ROOT / "data" / "rgb_retrieval_results.json")
+    args = parser.parse_args()
+    if args.top_k < 1:
+        parser.error("--top-k must be positive")
+
+    raw = args.input.read_bytes()
+    records = []
+    for line_number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+            if not isinstance(record["query"], str) or not isinstance(record["positive"], list) or not isinstance(record["negative"], list):
+                raise ValueError("expected a query string and two lists of passages")
+            records.append(record)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            parser.error(f"Invalid RGB record on line {line_number}: {exc}")
+    if args.compare_sample is not None and not 1 <= args.compare_sample <= len(records):
+        parser.error("--compare-sample must be between 1 and the number of records")
+    try:
+        if args.compare_sample:
+            rows = compare_sample(records, args.compare_sample, args.top_k)
+            summary = {mode: summarize(output) for mode, output in rows.items()}
+        else:
+            rows = [evaluate_case(r, args.top_k) for r in records]
+            summary = summarize(rows)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        parser.error(str(exc))
     result = {
-        "system_version": SYSTEM_VERSION, "mode": "bm25", "top_k": args.top_k,
+        "system_version": SYSTEM_VERSION, "mode": "comparison" if args.compare_sample else "bm25", "top_k": args.top_k,
         "protocol": "retrieval within the labeled positive and negative passages supplied for each query",
         "source": "https://github.com/chen700564/RGB/blob/master/data/zh_refine.json",
         "paper": "https://doi.org/10.1609/AAAI.V38I16.29728",
         "license": "CC BY-NC-SA 4.0", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
         "summary": summary, "details": rows,
     }
+    if args.compare_sample:
+        result.update(sample_size=args.compare_sample, selection="ascending SHA256 of UTF-8 string ID",
+                      embedding_model=settings.embedding_model, similarity_threshold=settings.similarity_threshold)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
