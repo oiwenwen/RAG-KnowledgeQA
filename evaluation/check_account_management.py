@@ -57,6 +57,11 @@ def run(directory):
     sources = [{"filename": "employee_handbook.md", "content": "每晚不超过 450 元。", "citation": 1}]
     db.log_question(reader_id, session_id, question, answer, 12, [], sources)
 
+    expect_error(app.gr.Error, "仅限管理员", app.refresh_dashboard, reader, "近 7 天")
+    expect_error(app.gr.Error, "请选择统计周期", app.refresh_dashboard, admin, "近 5 天")
+    assert "100.0%" in app.refresh_dashboard(admin, "近 7 天")
+    assert "100.0%" in app.refresh_dashboard(admin, "近 30 天")
+    assert "历史记录" in app.logs_markdown(admin)
     expect_error(app.gr.Error, "仅限管理员", app.disable_user, reader_id, reader)
     expect_error(app.gr.Error, "仅限管理员", app.reset_user_password, reader_id, new_password, reader)
     expect_error(app.gr.Error, "普通用户", app.disable_user, admin["id"], admin)
@@ -91,6 +96,7 @@ def run(directory):
     app.enable_user(reader_id, admin)
     assert app.login("reader", original_password)[0]["id"] == reader_id
     assert app.login("admin", admin_password)[0] == admin
+    print("PASS: dashboard access, time filters, pre-upgrade citation coverage")
     print("PASS: legacy migration; admin-only controls; disable/restore; password reset; saved citations")
 
 

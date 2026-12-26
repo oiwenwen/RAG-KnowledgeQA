@@ -9,7 +9,9 @@ from pathlib import Path
 
 import gradio as gr
 
+from rag_system.analytics import OUTCOMES, dashboard
 from rag_system.config import settings
+from rag_system.dashboard import render_dashboard
 from rag_system.retrieval import tokenize
 from rag_system.service import KnowledgeService
 from rag_system.versions import locate_sentence, number_changes, sentences
@@ -52,7 +54,7 @@ def logout():
             [], gr.update(choices=[], value=None), gr.update(choices=[], value=None),
             "", "", gr.update(choices=[], value=None), "", "",
             "", gr.update(choices=[("全部资料", "")], value=""), "",
-            gr.update(choices=[], value=[]))
+            gr.update(choices=[], value=[]), "", "近 7 天", "", None)
 
 
 def markdown_text(text: str) -> str:
@@ -388,16 +390,28 @@ def users_markdown(users: list[dict]) -> str:
     return "| 用户名 | 角色 | 状态 | 创建时间 |\n|---|---|---|---|\n" + rows
 
 
+def refresh_dashboard(user: dict, period: str) -> str:
+    current_user(user, admin=True)
+    days = {"近 7 天": 7, "近 30 天": 30}.get(period)
+    if not days:
+        raise gr.Error("请选择统计周期。")
+    return render_dashboard(dashboard(service.db, days))
+
+
 def logs_markdown(user: dict) -> str:
     current_user(user, admin=True)
     logs = service.db.recent_logs(100)
     if not logs:
         return "暂无问答日志。"
+    def cell(value):
+        return markdown_text(" ".join(value.split()))
+
     rows = "\n".join(
-        f"| {l['created_at'][:19]} | {l['username'] or '—'} | {l['question'].replace('|', ' ')} | {l['latency_ms']} ms |"
-        for l in logs
+        f"| {row['created_at'][:19]} | {cell(row['username'] or '—')} | {cell(row['question'])} | "
+        f"{OUTCOMES.get(row['outcome'], '历史记录')} | {row['latency_ms']} ms |"
+        for row in logs
     )
-    return "| 时间 | 用户 | 问题 | 耗时 |\n|---|---|---|---:|\n" + rows
+    return "| 时间（UTC） | 用户 | 问题 | 结果 | 耗时 |\n|---|---|---|---|---:|\n" + rows
 
 
 def seed_demo(user: dict):
@@ -600,7 +614,14 @@ with gr.Blocks(title="企业知识库") as demo:
                 headers=["编号", "发布时间", "操作人", "替换前", "替换后", "旧版指纹", "新版指纹", "系统版本"],
                 interactive=False,
             )
-        with gr.Tab("问答日志"):
+        with gr.Tab("数据看板") as dashboard_tab:
+            with gr.Row(elem_id="qa-tools"):
+                gr.HTML('<div class="qa-heading">知识库运行概览</div>')
+                period = gr.Radio(["近 7 天", "近 30 天"], value="近 7 天", show_label=False,
+                                  container=False, elem_id="qa-period", scale=0, min_width=180)
+                refresh_metrics = gr.Button("刷新看板", size="sm", scale=0, min_width=96)
+            metrics_view = gr.HTML(elem_id="qa-metrics")
+        with gr.Tab("问答日志") as logs_tab:
             log_refresh = gr.Button("刷新日志")
             log_table = gr.Markdown()
             export_btn = gr.Button("导出最近 10000 条日志")
@@ -618,7 +639,8 @@ with gr.Blocks(title="企业知识库") as demo:
                                      chatbot, answer_stats, references, question, password, session_state,
                                      evidence_history, evidence_choice, session_choice, new_password,
                                      reset_password_input, account_to_manage, user_message, user_table,
-                                     search_query, search_scope, search_results, library_list], concurrency_id="chat-actions")
+                                     search_query, search_scope, search_results, library_list, metrics_view,
+                                     period, log_table, export_file], concurrency_id="chat-actions")
     logout_event.success(lambda: (None, "", None), outputs=[preview_state, revision_view, replacement])
     search_inputs = [search_query, search_scope, user_state]
     search_btn.click(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
@@ -666,7 +688,11 @@ with gr.Blocks(title="企业知识库") as demo:
     enable_user_btn.click(enable_user, account_inputs, account_outputs)
     reset_password_btn.click(reset_user_password, [account_to_manage, reset_password_input, user_state],
                              [user_message, reset_password_input])
-    log_refresh.click(logs_markdown, [user_state], log_table)
+    gr.on([dashboard_tab.select, period.input, refresh_metrics.click], refresh_dashboard,
+          [user_state, period], metrics_view, concurrency_id="chat-actions", trigger_mode="always_last",
+          show_progress="minimal")
+    gr.on([logs_tab.select, log_refresh.click], logs_markdown, user_state, log_table,
+          concurrency_id="chat-actions")
     release_tab.select(release_rows, user_state, release_table)
     release_refresh.click(release_rows, user_state, release_table)
     export_btn.click(export_logs, [user_state], export_file)

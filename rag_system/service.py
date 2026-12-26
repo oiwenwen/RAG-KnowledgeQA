@@ -20,7 +20,7 @@ from rag_system.retrieval import RetrievalEngine, tokenize
 from rag_system.versions import compare_documents
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.7.0"
+SYSTEM_VERSION = "0.8.0"
 
 
 class KnowledgeService:
@@ -341,7 +341,8 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
             answer = retrieval_query if action == "clarify" else ABSTAIN_TEXT
             latency = int((time.perf_counter() - started) * 1000)
             if user is not None:
-                self.db.log_question(user["id"], session_id, query, answer, latency, [], scope=scope)
+                self.db.log_question(user["id"], session_id, query, answer, latency, [], scope=scope,
+                                     outcome="clarify" if action == "clarify" else "no_hits")
             return answer, [], {}, latency
 
         context_parts = []
@@ -369,14 +370,18 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
         answer, usage = self.provider.generate(prompt)
         if timings is not None:
             timings["answer_generation"] = (time.perf_counter() - generation_started) * 1000
-        answer = answer.strip() or ABSTAIN_TEXT
+        answer = answer.strip()
+        explicit_refusal = answer == ABSTAIN_TEXT
         valid = {str(i) for i in range(1, len(retrieved) + 1)}
         cited = re.findall(r"\[(\d+)\]", answer)
         invalid = [n for n in cited if n not in valid]
         for number in invalid:
             answer = answer.replace(f"[{number}]", "")
         if not cited or invalid:
+            outcome = "insufficient" if explicit_refusal else "invalid_citation"
             answer = ABSTAIN_TEXT
+        else:
+            outcome = "partial" if ABSTAIN_TEXT in answer else "answered"
         latency = int((time.perf_counter() - started) * 1000)
         if user is not None:
             snapshots = [
@@ -387,7 +392,7 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
                 if answer != ABSTAIN_TEXT and str(number) in cited
             ]
             self.db.log_question(user["id"], session_id, query, answer, latency,
-                                 [int(item["id"]) for item in retrieved], snapshots, scope=scope)
+                                 [int(item["id"]) for item in retrieved], snapshots, scope=scope, outcome=outcome)
         return answer, retrieved if answer != ABSTAIN_TEXT else [], usage, latency
 
     def seed_demo_documents(self, admin_id: int) -> str:

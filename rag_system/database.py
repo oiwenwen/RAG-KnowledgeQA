@@ -82,6 +82,7 @@ class Database:
                     answer TEXT NOT NULL,
                     latency_ms INTEGER NOT NULL,
                     retrieved_chunk_ids TEXT NOT NULL,
+                    outcome TEXT,
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS knowledge_releases (
@@ -114,6 +115,8 @@ class Database:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
             if "login_version" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN login_version INTEGER NOT NULL DEFAULT 0")
+            if "outcome" not in {row["name"] for row in db.execute("PRAGMA table_info(question_logs)")}:
+                db.execute("ALTER TABLE question_logs ADD COLUMN outcome TEXT")
 
     def ensure_initial_admin(self) -> tuple[str, str] | None:
         with self.connect() as db:
@@ -282,11 +285,12 @@ class Database:
 
     def log_question(self, user_id: int, session_id: str, question: str, answer: str,
                      latency_ms: int, chunk_ids: list[int], sources: list[dict] | None = None,
-                     scope: list[dict] | None = None) -> None:
+                     scope: list[dict] | None = None, *, outcome: str | None = None) -> None:
         with self.connect() as db:
-            cursor = db.execute("INSERT INTO question_logs(user_id,session_id,question,answer,latency_ms,retrieved_chunk_ids,created_at) VALUES(?,?,?,?,?,?,?)",
-                       (user_id, session_id, question, answer, latency_ms,
-                        ",".join(map(str, chunk_ids)), utc_now()))
+            cursor = db.execute("""
+                INSERT INTO question_logs(user_id,session_id,question,answer,latency_ms,retrieved_chunk_ids,created_at,outcome)
+                VALUES(?,?,?,?,?,?,?,?)
+            """, (user_id, session_id, question, answer, latency_ms, ",".join(map(str, chunk_ids)), utc_now(), outcome))
             db.execute("INSERT INTO answer_sources VALUES (?,?)",
                        (cursor.lastrowid, json.dumps(sources or [], ensure_ascii=False)))
             if scope:
@@ -314,7 +318,7 @@ class Database:
     def recent_logs(self, limit: int = 100) -> list[dict]:
         with self.connect() as db:
             return [dict(row) for row in db.execute("""
-                SELECT l.created_at,u.username,l.question,l.answer,l.latency_ms
+                SELECT l.created_at,u.username,l.question,l.answer,l.latency_ms,l.outcome
                 FROM question_logs l LEFT JOIN users u ON u.id=l.user_id
                 ORDER BY l.id DESC LIMIT ?
             """, (limit,))]
