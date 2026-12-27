@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -87,6 +87,53 @@ def check(page, service):
     print("PASS: logout discards draft text but keeps submitted history")
 
 
+def check_draft_scopes(page, service):
+    db = service.db
+    admin = next(user for user in db.users() if user["role"] == "admin")
+    provider = Mock()
+    provider.embed_documents.side_effect = lambda texts: [[1.0, 0.0] for _ in texts]
+    service._provider = provider
+    for name in ("发票制度", "年假制度"):
+        path = db.path.parent / f"{name}.txt"
+        path.write_text(f"{name}的模拟条款。", encoding="utf-8")
+        service.add_document(path, admin["id"])
+    new = page.get_by_role("button", name="＋ 新建会话")
+    new.click()
+    composer = page.locator("#composer textarea")
+    choices = page.locator("#session-choice label")
+    docs = page.locator("#library-list label")
+    invoice = docs.filter(has_text="发票制度")
+    leave = docs.filter(has_text="年假制度")
+    invoice.click()
+    composer.fill("发票草稿")
+    choices.last.click()
+    expect(composer).to_have_value("")
+    expect(invoice.locator("input")).not_to_be_checked()
+    leave.click()
+    composer.fill("年假草稿")
+    new.click()
+    expect(composer).to_have_value("发票草稿")
+    expect(invoice.locator("input")).to_be_checked()
+    expect(leave.locator("input")).not_to_be_checked()
+    choices.last.click()
+    expect(composer).to_have_value("年假草稿")
+    expect(leave.locator("input")).to_be_checked()
+    expect(invoice.locator("input")).not_to_be_checked()
+    print("PASS: new and historical drafts restore independent document scopes")
+
+    invoice_id = next(doc["id"] for doc in db.documents() if doc["filename"] == "发票制度.txt")
+    service.delete_document(invoice_id)
+    new.click()
+    expect(composer).to_have_value("发票草稿")
+    expect(docs.filter(has_text="已删除").locator("input")).to_be_checked()
+    page.get_by_role("button", name="发送", exact=True).click()
+    expect(page.locator("#stats")).to_contain_text("所选资料已删除", timeout=15000)
+    expect(composer).to_have_value("发票草稿")
+    provider.embed_query.assert_not_called()
+    provider.generate.assert_not_called()
+    print("PASS: deleted selection blocks submission without broadening scope")
+
+
 def run(root, channel):
     os.environ.update(RAG_DATA_DIR=str(root / "data"), GRADIO_TEMP_DIR=str(root / "gradio"),
                       GRADIO_ANALYTICS_ENABLED="False", GRADIO_SHARE="False", NO_PROXY="*")
@@ -105,6 +152,7 @@ def run(root, channel):
                        else route.abort())
             page.goto(url)
             check(page, app.service)
+            check_draft_scopes(page, app.service)
             browser.close()
     finally:
         app.demo.close()

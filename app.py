@@ -268,14 +268,15 @@ def conversation_view(user_id, session_id):
     return history, turns
 
 
-def open_session(selected, user):
+def open_session(selected, user, draft_scope=None):
     current_user(user)
     history, turns = conversation_view(user["id"], selected)
     if not turns:
         raise gr.Error("无法打开该会话。")
     choices = [(f"{i + 1}. {turn[0][:56]}", i) for i, turn in enumerate(turns)]
     evidence = select_evidence(len(turns) - 1, turns, user)
-    ids = [doc["document_id"] for doc in turns[-1][3]]
+    # An explicit empty list means the draft uses all documents.
+    ids = draft_scope if draft_scope is not None else [doc["document_id"] for doc in turns[-1][3]]
     return history, evidence, "", turns, gr.update(choices=choices, value=len(turns)-1), selected, library(user, ids)
 
 
@@ -291,22 +292,22 @@ def select_evidence(index, turns, user):
     return "回答来源将在此展示。"
 
 
-def switch_session(user, active, turns, text, drafts, selected=None):
+def switch_session(user, active, turns, text, drafts, document_ids, selected=None):
     # Only inactive chats need storage. None represents the unsubmitted new chat.
     current_user(user)
     saved = drafts.copy()
     previous = active if turns else None
     if text and text.strip():
-        saved[previous] = text
+        saved[previous] = (text, list(document_ids or []))
     else:
         saved.pop(previous, None)
-    restored = saved.pop(selected, "")
+    restored, draft_scope = saved.pop(selected, ("", None))
     if selected is None:
         view = ([], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None),
-                uuid.uuid4().hex, library(user))
+                uuid.uuid4().hex, library(user, draft_scope))
         filters = (session_choices(user), "", gr.update(visible=False, value=""))
     else:
-        view = open_session(selected, user)
+        view = open_session(selected, user, draft_scope)
         filters = (gr.skip(), gr.skip(), gr.skip())
     label = "＋ 新建会话 · 有草稿" if None in saved else "＋ 新建会话"
     return *view, restored, saved, label, *filters
@@ -742,7 +743,7 @@ with gr.Blocks(title="企业知识库") as demo:
           concurrency_id="chat-actions", trigger_mode="once")
     evidence_choice.input(select_evidence, [evidence_choice, evidence_history, user_state], references,
                           concurrency_id="chat-actions")
-    switch_inputs = [user_state, session_state, evidence_history, question, draft_state]
+    switch_inputs = [user_state, session_state, evidence_history, question, draft_state, library_list]
     switch_outputs = [*ask_outputs, session_state, library_list, question, draft_state, clear_btn,
                       session_choice, session_search, session_hint]
     clear_btn.click(switch_session, switch_inputs, switch_outputs, concurrency_id="chat-actions")
