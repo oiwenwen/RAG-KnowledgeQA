@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -21,7 +22,7 @@ def seed(db):
     db.log_question(uid, "three", "年假怎么申请？", "提前申请。", 5, [])
 
 
-def check(page):
+def check(page, service):
     page.get_by_placeholder("请输入用户名").fill("reader")
     page.get_by_placeholder("请输入密码").fill("reader-test-password")
     page.get_by_role("button", name="登录", exact=True).click()
@@ -42,6 +43,48 @@ def check(page):
     expect(choices).to_have_count(3)
     expect(choices.last.locator("input")).to_be_checked()
     print("PASS: distinct titles, follow-up search, empty results and clear with selection preserved")
+    composer = page.locator("#composer textarea")
+    composer.fill("交通费草稿")
+    choices.first.click()
+    expect(page.locator("#chat")).to_contain_text("提前申请")
+    expect(composer).to_have_value("")
+    composer.fill("年假草稿")
+    choices.last.click()
+    expect(composer).to_have_value("交通费草稿")
+    new = page.get_by_role("button", name="＋ 新建会话")
+    new.click()
+    expect(composer).to_have_value("")
+    composer.fill("新问题草稿")
+    choices.first.click()
+    expect(composer).to_have_value("年假草稿")
+    expect(new).to_contain_text("有草稿")
+    new.click()
+    expect(composer).to_have_value("新问题草稿")
+    print("PASS: two conversations and a new chat preserve independent drafts")
+    with patch.object(service, "answer", side_effect=RuntimeError("模拟超时")):
+        page.get_by_role("button", name="发送", exact=True).click()
+        expect(page.locator("#stats")).to_contain_text("已保留问题")
+    expect(composer).to_have_value("新问题草稿")
+    page.get_by_role("button", name="发送", exact=True).click()
+    expect(page.locator("#stats")).to_contain_text("本次耗时")
+    expect(composer).to_have_value("")
+    expect(choices).to_have_count(4)
+    choices.last.click()
+    expect(composer).to_have_value("交通费草稿")
+    choices.first.click()
+    expect(composer).to_have_value("")
+    print("PASS: failed send retains text, successful retry consumes the draft")
+    page.get_by_role("button", name="退出登录").click()
+    page.get_by_placeholder("请输入用户名").fill("reader")
+    page.get_by_placeholder("请输入密码").fill("reader-test-password")
+    page.get_by_role("button", name="登录", exact=True).click()
+    if not page.get_by_placeholder("搜索历史提问").is_visible():
+        page.get_by_text("我的会话", exact=True).click()
+    expect(choices).to_have_count(4)
+    choices.last.click()
+    expect(page.locator("#chat")).to_contain_text("核对交通费规定")
+    expect(composer).to_have_value("")
+    print("PASS: logout discards draft text but keeps submitted history")
 
 
 def run(root, channel):
@@ -61,7 +104,7 @@ def run(root, channel):
             page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url)
                        else route.abort())
             page.goto(url)
-            check(page)
+            check(page, app.service)
             browser.close()
     finally:
         app.demo.close()

@@ -64,6 +64,7 @@ def logout():
         admin_panel: gr.update(visible=False, open=False), login_status: "尚未登录", password: "",
         chatbot: [], answer_stats: "", references: EMPTY_EVIDENCE, question: "",
         session_state: uuid.uuid4().hex, evidence_history: [], session_search: "", session_hint: "",
+        draft_state: {}, clear_btn: "＋ 新建会话",
         evidence_choice: gr.update(choices=[], value=None), session_choice: gr.update(choices=[], value=None),
         search_query: "", search_scope: gr.update(choices=[("全部资料", "")], value=""), search_results: "",
         library_list: gr.update(choices=[], value=[]),
@@ -217,7 +218,7 @@ def answer_turn(question, user, session_id, history, evidence_history, selected=
 
 def session_choices(user, selected=None, keyword=""):
     current_user(user)
-    rows = service.db.sessions(user["id"], keyword.strip())
+    rows = service.db.sessions(user["id"], (keyword or "").strip())
     titles = [session_title(row["question"]) for row in rows]
     counts = Counter(titles)
     labels = []
@@ -246,7 +247,7 @@ def filter_sessions(user, selected, keyword):
     if not user:
         return gr.skip(), gr.skip()
     update = session_choices(user, selected, keyword)
-    hint = "" if update["choices"] else ("没有匹配的会话" if keyword.strip() else "提问后会话会保存在这里")
+    hint = "" if update["choices"] else ("没有匹配的会话" if (keyword or "").strip() else "提问后会话会保存在这里")
     return update, gr.update(value=hint, visible=bool(hint))
 
 
@@ -290,9 +291,25 @@ def select_evidence(index, turns, user):
     return "回答来源将在此展示。"
 
 
-def clear_chat(user):
-    return ([], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None), uuid.uuid4().hex,
-            session_choices(user), "", library(user), "", "")
+def switch_session(user, active, turns, text, drafts, selected=None):
+    # Only inactive chats need storage. None represents the unsubmitted new chat.
+    current_user(user)
+    saved = drafts.copy()
+    previous = active if turns else None
+    if text and text.strip():
+        saved[previous] = text
+    else:
+        saved.pop(previous, None)
+    restored = saved.pop(selected, "")
+    if selected is None:
+        view = ([], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None),
+                uuid.uuid4().hex, library(user))
+        filters = (session_choices(user), "", gr.update(visible=False, value=""))
+    else:
+        view = open_session(selected, user)
+        filters = (gr.skip(), gr.skip(), gr.skip())
+    label = "＋ 新建会话 · 有草稿" if None in saved else "＋ 新建会话"
+    return *view, restored, saved, label, *filters
 
 
 def release_rows(user: dict):
@@ -571,6 +588,7 @@ with gr.Blocks(title="企业知识库") as demo:
     user_state = gr.State(None)
     evidence_history = gr.State([])
     session_state = gr.State(lambda: uuid.uuid4().hex)
+    draft_state = gr.State({})
 
     with gr.Row(elem_id="login-card") as login_group:
         with gr.Column(elem_id="cover", min_width=0):
@@ -724,11 +742,12 @@ with gr.Blocks(title="企业知识库") as demo:
           concurrency_id="chat-actions", trigger_mode="once")
     evidence_choice.input(select_evidence, [evidence_choice, evidence_history, user_state], references,
                           concurrency_id="chat-actions")
-    clear_btn.click(clear_chat, user_state, [*ask_outputs, session_state, session_choice, question, library_list,
-                                            session_search, session_hint],
-                    concurrency_id="chat-actions")
-    session_choice.input(open_session, [session_choice, user_state], [*ask_outputs, session_state, library_list],
-                           concurrency_id="chat-actions")
+    switch_inputs = [user_state, session_state, evidence_history, question, draft_state]
+    switch_outputs = [*ask_outputs, session_state, library_list, question, draft_state, clear_btn,
+                      session_choice, session_search, session_hint]
+    clear_btn.click(switch_session, switch_inputs, switch_outputs, concurrency_id="chat-actions")
+    session_choice.input(switch_session, [*switch_inputs, session_choice], switch_outputs,
+                         concurrency_id="chat-actions")
     admin_panel.expand(refresh_documents, user_state, [delete_choice, document_table])
     preview_outputs = [preview_state, revision_view]
     gr.on([delete_choice.change, replacement.change], lambda: (None, ""), outputs=preview_outputs,
