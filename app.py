@@ -56,13 +56,22 @@ def login(username: str, password: str):
 
 
 def logout():
-    return (None, gr.update(visible=True), gr.update(visible=False),
-            gr.update(visible=False), "尚未登录", [], "", EMPTY_EVIDENCE, "", "", uuid.uuid4().hex,
-            [], gr.update(choices=[], value=None), gr.update(choices=[], value=None),
-            "", "", gr.update(choices=[], value=None), "", "",
-            "", gr.update(choices=[("全部资料", "")], value=""), "",
-            gr.update(choices=[], value=[]), "", "近 7 天", "", "",
-            gr.update(value=None, visible=False))
+    # Map each component to its reset value so adding a field cannot shift other outputs.
+    return {
+        user_state: None, login_group: gr.update(visible=True), workspace: gr.update(visible=False),
+        admin_panel: gr.update(visible=False, open=False), login_status: "尚未登录", password: "",
+        chatbot: [], answer_stats: "", references: EMPTY_EVIDENCE, question: "",
+        session_state: uuid.uuid4().hex, evidence_history: [],
+        evidence_choice: gr.update(choices=[], value=None), session_choice: gr.update(choices=[], value=None),
+        search_query: "", search_scope: gr.update(choices=[("全部资料", "")], value=""), search_results: "",
+        library_list: gr.update(choices=[], value=[]),
+        upload: None, admin_message: "", delete_choice: gr.update(choices=[], value=None),
+        document_table: "", preview_state: None, revision_view: "", replacement: None,
+        new_username: "", new_role: "普通用户", new_password: "", reset_password_input: "",
+        account_to_manage: gr.update(choices=[], value=None), user_message: "", user_table: "",
+        release_table: [], metrics_view: "", period: "近 7 天", log_table: "", export_status: "",
+        export_file: gr.update(value=None, visible=False),
+    }
 
 
 def markdown_text(text: str) -> str:
@@ -658,13 +667,7 @@ with gr.Blocks(title="企业知识库") as demo:
     library_refresh.click(library, [user_state, library_list], library_list, concurrency_id="chat-actions")
     reset_scope.click(library, user_state, library_list, concurrency_id="chat-actions")
     library_list.change(scope_label, library_list, scope_status, show_progress="hidden")
-    logout_event = logout_btn.click(logout, outputs=[user_state, login_group, workspace, admin_panel, login_status,
-                                     chatbot, answer_stats, references, question, password, session_state,
-                                     evidence_history, evidence_choice, session_choice, new_password,
-                                     reset_password_input, account_to_manage, user_message, user_table,
-                                     search_query, search_scope, search_results, library_list, metrics_view,
-                                     period, log_table, export_status, export_file], concurrency_id="chat-actions")
-    logout_event.success(lambda: (None, "", None), outputs=[preview_state, revision_view, replacement])
+    logout_btn.click(logout, outputs=list(logout()), concurrency_id="chat-actions")
     search_inputs = [search_query, search_scope, user_state]
     search_btn.click(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
     search_query.submit(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
