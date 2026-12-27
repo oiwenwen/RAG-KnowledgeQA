@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import sqlite3
 import uuid
 from html import escape
 from pathlib import Path
@@ -11,7 +12,6 @@ import gradio as gr
 
 from rag_system.analytics import OUTCOMES, dashboard
 from rag_system.backup import BackupDirectoryError
-from rag_system.config import settings
 from rag_system.dashboard import render_dashboard
 from rag_system.retrieval import tokenize
 from rag_system.service import KnowledgeService
@@ -436,10 +436,14 @@ def seed_demo(user: dict):
 
 def export_logs(user: dict):
     current_user(user, admin=True)
-    path = settings.data_dir / "question_logs_export.jsonl"
-    logs = service.db.recent_logs(10000)
-    path.write_text("".join(json.dumps(log, ensure_ascii=False) + "\n" for log in logs), encoding="utf-8")
-    return str(path)
+    try:
+        return str(service.db.export_logs())
+    except PermissionError as exc:
+        raise gr.Error("无法更新导出文件，请关闭占用文件的程序并检查目录写入权限。") from exc
+    except OSError as exc:
+        raise gr.Error("日志导出失败，请检查磁盘剩余空间和目录写入权限。") from exc
+    except sqlite3.Error as exc:
+        raise gr.Error("暂时无法读取问答日志，请稍后重试。") from exc
 
 
 def library(user, selected=None):

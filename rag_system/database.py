@@ -4,9 +4,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Iterator
 
 from rag_system.auth import hash_password, verify_password
@@ -16,6 +18,12 @@ from rag_system.backup import check_working_database
 CHUNK_QUERY = """
     SELECT c.id,c.document_id,c.ordinal,c.content,c.vector,c.page_number,d.filename,d.sha256
     FROM chunks c JOIN documents d ON d.id=c.document_id ORDER BY c.id
+"""
+
+LOG_QUERY = """
+    SELECT l.created_at,u.username,l.question,l.answer,l.latency_ms,l.outcome
+    FROM question_logs l LEFT JOIN users u ON u.id=l.user_id
+    ORDER BY l.id DESC LIMIT ?
 """
 
 
@@ -325,9 +333,26 @@ class Database:
 
     def recent_logs(self, limit: int = 100) -> list[dict]:
         with self.connect() as db:
-            return [dict(row) for row in db.execute("""
-                SELECT l.created_at,u.username,l.question,l.answer,l.latency_ms,l.outcome
-                FROM question_logs l LEFT JOIN users u ON u.id=l.user_id
-                ORDER BY l.id DESC LIMIT ?
-            """, (limit,))]
+            return [dict(row) for row in db.execute(LOG_QUERY, (limit,))]
+
+    def export_logs(self) -> Path:
+        """Publish only a complete snapshot, even when a write or rename fails."""
+        target = self.path.parent / "question_logs_export.jsonl"
+        staged = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                    prefix=".question-logs-", suffix=".tmp", delete=False) as stream:
+                staged = Path(stream.name)
+                with self.connect() as db:
+                    for row in db.execute(LOG_QUERY, (10000,)):
+                        stream.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Windows requires the staging handle to be closed before the rename.
+            staged.replace(target)
+            return target
+        except BaseException:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+            raise
 
