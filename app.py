@@ -561,14 +561,18 @@ def submit_question(question, user, session_id, selected):
         raise gr.Error("请输入问题。")
     history, turns = conversation_view(user["id"], session_id)
     pending = [*history, {"role": "user", "content": question.strip()}]
-    yield (pending, "正在核对资料…", "正在检索资料并生成回答…", gr.skip(),
+    # Keep the selected snapshot and its expanded details until a new turn succeeds.
+    progress = "正在检索资料并生成回答…"
+    if turns:
+        progress += "　引用区仍显示之前选中的回答。"
+    yield (pending, gr.skip() if turns else "正在核对资料…", progress, gr.skip(),
            gr.update(interactive=False), gr.skip(), gr.update(value="", interactive=False),
            gr.update(interactive=False), gr.skip(), gr.skip())
     try:
         result = answer_turn(question, user, session_id, history, turns, selected)
     except gr.Error as exc:
         error = markdown_text(str(exc.args[0]))
-        yield (history, "可通过上方选择器回看已有引用。" if turns else EMPTY_EVIDENCE,
+        yield (history, gr.skip() if turns else EMPTY_EVIDENCE,
                f"{error}。已保留问题，可重新发送。", gr.skip(),
                gr.update(interactive=True), gr.skip(), gr.update(value=question, interactive=True),
                gr.update(interactive=True), gr.skip(), gr.skip())

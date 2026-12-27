@@ -17,7 +17,9 @@ def seed(db):
     db.create_user("reader", "reader-test-password", "user")
     uid = db.authenticate("reader", "reader-test-password")["id"]
     for key, topic in (("one", "交通费"), ("two", "发票")):
-        db.log_question(uid, key, "其他城市住宿报销上限是多少？", "每晚 500 元。", 5, [])
+        db.log_question(uid, key, "其他城市住宿报销上限是多少？", "每晚 500 元 [1]。", 5, [],
+                        sources=[{"filename": "住宿制度.md", "content": "其他城市每晚报销上限 500 元。",
+                                  "citation": 1}])
         db.log_question(uid, key, f"{topic}怎么处理？", f"请核对{topic}规定。", 5, [])
     db.log_question(uid, "three", "年假怎么申请？", "提前申请。", 5, [])
 
@@ -85,6 +87,46 @@ def check(page, service):
     expect(page.locator("#chat")).to_contain_text("核对交通费规定")
     expect(composer).to_have_value("")
     print("PASS: logout discards draft text but keeps submitted history")
+    check_failed_followup(page, service)
+
+
+def check_failed_followup(page, service):
+    page.get_by_text("选择回答轮次", exact=True).first.click()
+    options = page.locator("#evidence-choice label")
+    options.first.click()
+    source = page.locator("#evidence-list")
+    expect(source).to_contain_text("住宿制度.md")
+    source.get_by_text("查看完整片段").click()
+    composer = page.locator("#composer textarea")
+    composer.fill("这个上限更新了吗？")
+    with patch.object(service, "answer", side_effect=RuntimeError("模拟超时")):
+        page.get_by_role("button", name="发送", exact=True).click()
+        expect(page.locator("#stats")).to_contain_text("已保留问题")
+    expect(composer).to_have_value("这个上限更新了吗？")
+    expect(options.first.locator("input")).to_be_checked()
+    expect(source).to_contain_text("住宿制度.md")
+    expect(source.locator("details[open]")).to_have_count(1)
+    print("PASS: failed follow-up keeps the chosen earlier citation and expanded passage")
+    db = service.db
+    admin = next(user for user in db.users() if user["role"] == "admin")
+    provider = Mock()
+    provider.embed_documents.return_value = [[1.0, 0.0]]
+    provider.embed_query.return_value = [1.0, 0.0]
+    provider.generate.side_effect = [
+        ('{"action":"search","text":"其他城市住宿报销上限"}', {}),
+        ("每晚 520 元 [1]。", {}),
+    ]
+    service._provider = provider
+    path = db.path.parent / "新版住宿制度.txt"
+    path.write_text("其他城市每晚报销上限 520 元。", encoding="utf-8")
+    service.add_document(path, admin["id"])
+    page.get_by_role("button", name="发送", exact=True).click()
+    expect(source).to_contain_text("新版住宿制度.txt", timeout=15000)
+    expect(options.last.locator("input")).to_be_checked()
+    expect(source).not_to_contain_text("住宿制度.md")
+    options.first.click()
+    expect(source).to_contain_text("住宿制度.md")
+    print("PASS: successful retry selects new evidence, original snapshot remains available")
 
 
 def check_draft_scopes(page, service):
