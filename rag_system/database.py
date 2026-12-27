@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 from rag_system.auth import hash_password, verify_password
+from rag_system.backup import check_working_database
 
 
 CHUNK_QUERY = """
@@ -24,6 +25,7 @@ def utc_now() -> str:
 
 class Database:
     def __init__(self, path: Path):
+        check_working_database(path)
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.initialize()

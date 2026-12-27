@@ -8,12 +8,25 @@ import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from rag_system.config import settings
-
 DATABASE = "knowledge.db"
 MANIFEST = "backup.json"
 DOCUMENTS = "documents"
 FORMAT_VERSION = 1
+
+
+class BackupDirectoryError(ValueError):
+    """The application was pointed at an archive instead of a working copy."""
+
+
+def check_working_database(path: Path) -> None:
+    # Even opening SQLite in WAL mode can invalidate the archive fingerprint.
+    # Never require a readable manifest here: an incomplete backup needs protection too.
+    resolved = path.resolve()
+    if resolved.name.lower() == DATABASE and (resolved.parent / MANIFEST).exists():
+        raise BackupDirectoryError(
+            "检测到备份目录，已停止启动。请先用 python -m rag_system.backup restore "
+            "将备份恢复到新目录，再将 RAG_DATA_DIR 指向恢复后的目录。"
+        )
 
 
 def file_digest(path: Path) -> str:
@@ -118,6 +131,8 @@ def transfer(source: Path, destination: Path, *, restoring: bool = False) -> int
 
 
 def main():
+    from rag_system.config import settings
+
     parser = argparse.ArgumentParser(description="离线备份及恢复知识库；请先关闭应用。")
     commands = parser.add_subparsers(dest="command", required=True)
     backup = commands.add_parser("backup", help="备份当前数据库及原件")

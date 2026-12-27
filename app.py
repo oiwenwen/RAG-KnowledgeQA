@@ -10,13 +10,20 @@ from pathlib import Path
 import gradio as gr
 
 from rag_system.analytics import OUTCOMES, dashboard
+from rag_system.backup import BackupDirectoryError
 from rag_system.config import settings
 from rag_system.dashboard import render_dashboard
 from rag_system.retrieval import tokenize
 from rag_system.service import KnowledgeService
 from rag_system.versions import locate_sentence, number_changes, sentences
 
-service = KnowledgeService()
+try:
+    service = KnowledgeService()
+except BackupDirectoryError as exc:
+    if __name__ == "__main__":
+        raise SystemExit(str(exc)) from None
+    raise
+
 first_admin = service.db.ensure_initial_admin()
 if first_admin:
     print("\n首次启动管理员账号")
