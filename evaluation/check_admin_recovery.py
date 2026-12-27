@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -61,17 +62,32 @@ def check_export(page, db):
     target = db.path.parent / "question_logs_export.jsonl"
     original = target.read_bytes()
     db.log_question(db.users()[0]["id"], "test", "重试导出", "样例", 20, [])
-    with patch.object(db, "export_logs", side_effect=PermissionError("fixture only")):
-        submit.click()
-        expect(page.get_by_text("无法更新导出文件")).to_be_visible(timeout=15000)
-    assert target.read_bytes() == original
-    print("Previous link still present after failure:",
-          bool(link.count() and link.get_attribute("href") == original_href))
+    for failure, hint in (
+        (PermissionError("fixture only"), "无法更新导出文件"),
+        (OSError(28, "fixture only"), "请检查磁盘剩余空间"),
+        (sqlite3.OperationalError("fixture only"), "暂时无法读取问答日志"),
+    ):
+        with patch.object(db, "export_logs", side_effect=failure):
+            submit.click()
+            expect(admin.get_by_text(hint)).to_be_visible(timeout=15000)
+        assert target.read_bytes() == original
+        expect(link).to_have_count(0)
     submit.click()
     expect(link).to_have_count(1, timeout=15000)
     expect(link).not_to_have_attribute("href", original_href)
+    expect(admin.get_by_text("本次导出失败")).to_have_count(0)
     assert download_questions(page, link) == ["重试导出", "首次导出"]
-    print("PASS: export error visible, previous file preserved, retry downloaded new rows")
+    print("PASS: export error visible, stale link removed, prior file intact, retry downloaded new rows")
+
+
+def sign_in(page, username, password):
+    page.get_by_placeholder("请输入用户名").fill(username)
+    page.get_by_placeholder("请输入密码").fill(password)
+    page.get_by_role("button", name="登录", exact=True).click()
+    admin = page.locator("#admin")
+    expect(admin).to_be_visible()
+    if not admin.get_by_role("tab", name="问答日志").is_visible():
+        page.get_by_text("管理员控制台", exact=True).click()
 
 
 def run(root, channel):
@@ -95,12 +111,16 @@ def run(root, channel):
             page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url)
                        else route.abort())
             page.goto(url)
-            page.get_by_placeholder("请输入用户名").fill(username)
-            page.get_by_placeholder("请输入密码").fill(password)
-            page.get_by_role("button", name="登录", exact=True).click()
-            page.get_by_text("管理员控制台", exact=True).click()
+            sign_in(page, username, password)
             check_upload(page, db, provider)
             check_export(page, db)
+            page.get_by_role("button", name="退出登录").click()
+            sign_in(page, username, password)
+            admin = page.locator("#admin")
+            admin.get_by_role("tab", name="问答日志").click()
+            expect(admin.get_by_role("button", name="导出最近 10000 条日志")).to_be_visible()
+            expect(admin.locator('a[href*="question_logs_export.jsonl"]')).to_have_count(0)
+            print("PASS: logging back in does not resurrect a previous download")
             browser.close()
     finally:
         app.demo.close()

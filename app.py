@@ -61,7 +61,8 @@ def logout():
             [], gr.update(choices=[], value=None), gr.update(choices=[], value=None),
             "", "", gr.update(choices=[], value=None), "", "",
             "", gr.update(choices=[("全部资料", "")], value=""), "",
-            gr.update(choices=[], value=[]), "", "近 7 天", "", None)
+            gr.update(choices=[], value=[]), "", "近 7 天", "", "",
+            gr.update(value=None, visible=False))
 
 
 def markdown_text(text: str) -> str:
@@ -437,13 +438,17 @@ def seed_demo(user: dict):
 def export_logs(user: dict):
     current_user(user, admin=True)
     try:
-        return str(service.db.export_logs())
-    except PermissionError as exc:
-        raise gr.Error("无法更新导出文件，请关闭占用文件的程序并检查目录写入权限。") from exc
-    except OSError as exc:
-        raise gr.Error("日志导出失败，请检查磁盘剩余空间和目录写入权限。") from exc
-    except sqlite3.Error as exc:
-        raise gr.Error("暂时无法读取问答日志，请稍后重试。") from exc
+        path = service.db.export_logs()
+    except PermissionError:
+        reason = "无法更新导出文件，请关闭占用文件的程序并检查目录写入权限。"
+    except OSError:
+        reason = "请检查磁盘剩余空间和目录写入权限。"
+    except sqlite3.Error:
+        reason = "暂时无法读取问答日志，请稍后重试。"
+    else:
+        return "", gr.update(value=str(path), visible=True)
+    # Raising gr.Error would leave the previous download behind the error overlay.
+    return f"**本次导出失败**　{reason}", gr.update(value=None, visible=False)
 
 
 def library(user, selected=None):
@@ -642,7 +647,8 @@ with gr.Blocks(title="企业知识库") as demo:
             log_refresh = gr.Button("刷新日志")
             log_table = gr.Markdown()
             export_btn = gr.Button("导出最近 10000 条日志")
-            export_file = gr.File(label="导出文件")
+            export_status = gr.Markdown()
+            export_file = gr.File(label="导出文件", interactive=False, visible=False)
 
     login_event = gr.on([login_btn.click, password.submit], login, [username, password],
                     [user_state, login_group, workspace, admin_panel, login_status, chatbot, answer_stats]).success(
@@ -657,7 +663,7 @@ with gr.Blocks(title="企业知识库") as demo:
                                      evidence_history, evidence_choice, session_choice, new_password,
                                      reset_password_input, account_to_manage, user_message, user_table,
                                      search_query, search_scope, search_results, library_list, metrics_view,
-                                     period, log_table, export_file], concurrency_id="chat-actions")
+                                     period, log_table, export_status, export_file], concurrency_id="chat-actions")
     logout_event.success(lambda: (None, "", None), outputs=[preview_state, revision_view, replacement])
     search_inputs = [search_query, search_scope, user_state]
     search_btn.click(find_document_passages, search_inputs, search_results, concurrency_id="chat-actions")
@@ -712,7 +718,7 @@ with gr.Blocks(title="企业知识库") as demo:
           concurrency_id="chat-actions")
     release_tab.select(release_rows, user_state, release_table)
     release_refresh.click(release_rows, user_state, release_table)
-    export_btn.click(export_logs, [user_state], export_file)
+    export_btn.click(export_logs, user_state, [export_status, export_file], concurrency_id="chat-actions")
 
 
 if __name__ == "__main__":
