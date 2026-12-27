@@ -309,6 +309,10 @@ def preview_replacement(doc_id, file, user):
         raise gr.Error(f"无法预览：{exc}") from exc
     heading = (f"<strong>{escape(preview['previous'])} → {escape(preview['filename'])}</strong>"
                f"<p>旧版减少 {diff['removed']} 句 · 新版增加 {diff['added']} 句</p>")
+    if preview.get("duplicate_filename"):
+        duplicate = escape(preview["duplicate_filename"])
+        heading += (f"<p><strong>文件已入库</strong>　与现有文档「{duplicate}」内容完全相同。"
+                    "可以查看差异，无法重复发布。</p>")
     rows = []
     for before, after in diff["examples"]:
         changes = number_changes(before, after)

@@ -78,9 +78,8 @@ class KnowledgeService:
     def add_document(self, source: str | Path, uploader_id: int) -> str:
         source = Path(source)
         with self._stage_upload(source) as (destination, digest):
-            with self.db.connect() as conn:
-                if conn.execute("SELECT 1 FROM documents WHERE sha256=?", (digest,)).fetchone():
-                    raise ValueError("该文件已在知识库中")
+            if self.db.filename_by_digest(digest) is not None:
+                raise ValueError("该文件已在知识库中")
             chunks = self._embed_chunks(destination)
             self.db.add_document(
                 destination.stem, source.name, destination, digest, uploader_id, chunks,
@@ -113,7 +112,8 @@ class KnowledgeService:
                     raise ValueError("新版内容与当前版本相同")
                 diff = compare_documents(old, candidate)
                 preview = {"id": doc_id, "old": current["sha256"], "new": digest,
-                           "filename": source.name, "previous": current["filename"]}
+                           "filename": source.name, "previous": current["filename"],
+                           "duplicate_filename": self.db.filename_by_digest(digest)}
                 return preview, diff
             finally:
                 candidate.unlink(missing_ok=True)
@@ -133,6 +133,9 @@ class KnowledgeService:
                 raise ValueError("预览后资料已变化，请重新对比。")
             if digest == current["sha256"]:
                 raise ValueError("新版内容与当前版本相同")
+            # The library may have changed since preview. Avoid embedding a known duplicate.
+            if self.db.filename_by_digest(digest) is not None:
+                raise ValueError("新版内容已作为其他文档入库，请核对待发布文件。")
             return self.db.replace_document(
                 doc_id, current["sha256"], source.name, destination, digest, uploader_id,
                 self._embed_chunks(destination), SYSTEM_VERSION,

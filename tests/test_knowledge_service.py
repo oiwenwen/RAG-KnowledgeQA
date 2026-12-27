@@ -164,6 +164,62 @@ def test_preview_is_local_and_bound_to_both_versions(knowledge, tmp_path):
     assert service.db.all_chunks()[0]["content"] == changed
 
 
+def test_duplicate_replacement_keeps_local_diff_and_skips_embedding(knowledge, tmp_path):
+    service, user = knowledge
+    original = tmp_path / "original.md"
+    original.write_text("上限 450 元。", encoding="utf-8")
+    service.add_document(original, user["id"])
+    doc_id = service.db.documents()[0]["id"]
+    existing = tmp_path / "already-published.md"
+    existing.write_text("上限 500 元。", encoding="utf-8")
+    service.add_document(existing, user["id"])
+    candidate = tmp_path / "renamed.md"
+    candidate.write_bytes(existing.read_bytes())
+    engine = service.retrieval_engine()
+    files = set(service.uploads_dir.iterdir())
+    service.provider.embed_documents.reset_mock()
+    preview, diff = service.preview_replacement(doc_id, candidate)
+    for state in (None, preview):
+        with pytest.raises(ValueError, match="已作为其他文档入库"):
+            service.replace_document(doc_id, candidate, user["id"], preview=state)
+    service.provider.embed_documents.assert_not_called()
+    assert diff["examples"] == [("上限 450 元。", "上限 500 元。")]
+    assert preview["duplicate_filename"] == existing.name
+    assert service.retrieval_engine() is engine
+    assert set(service.uploads_dir.iterdir()) == files
+    assert not service.db.knowledge_releases()
+
+
+def test_duplicate_rechecked_after_preview_and_during_embedding(knowledge, tmp_path):
+    service, user = knowledge
+    original = tmp_path / "current.md"
+    original.write_text("现行条款。", encoding="utf-8")
+    service.add_document(original, user["id"])
+    doc_id = service.db.documents()[0]["id"]
+    candidate = tmp_path / "candidate.md"
+    candidate.write_text("待发布条款。", encoding="utf-8")
+    preview, _ = service.preview_replacement(doc_id, candidate)
+    assert preview["duplicate_filename"] is None
+
+    writer = KnowledgeService(Mock(), Database(service.db.path))
+    writer.provider.embed_documents.return_value = [[1.0, 0.0]]
+
+    def publish_during_embedding(texts):
+        writer.add_document(candidate, user["id"])
+        return [[1.0, 0.0] for _ in texts]
+
+    service.provider.embed_documents.reset_mock()
+    service.provider.embed_documents.side_effect = publish_during_embedding
+    # First attempt collides during embedding. On retry the preview is stale.
+    for _ in range(2):
+        with pytest.raises(ValueError, match="已作为其他文档入库"):
+            service.replace_document(doc_id, candidate, user["id"], preview=preview)
+    service.provider.embed_documents.assert_called_once()
+    assert len(list(service.uploads_dir.iterdir())) == 2
+    assert not service.db.knowledge_releases()
+    assert {doc["id"]: doc["filename"] for doc in service.db.documents()}[doc_id] == original.name
+
+
 def test_version_alignment_avoids_ambiguous_or_rewritten_terms():
     old = "其他城市每晚 450 元。"
     candidates = [{"content": "其他城市每晚 500 元。其他城市每晚 550 元。", "page_number": 2}]

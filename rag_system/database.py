@@ -202,6 +202,12 @@ class Database:
         if existing and existing[0] not in sizes:
             raise ValueError("新向量与知识库维度不同，请检查嵌入模型配置")
 
+    def filename_by_digest(self, digest: str) -> str | None:
+        """Check active documents only. Writes recheck under the transaction lock."""
+        with self.connect() as db:
+            row = db.execute("SELECT filename FROM documents WHERE sha256=?", (digest,)).fetchone()
+            return row["filename"] if row else None
+
     def documents(self) -> list[dict]:
         with self.connect() as db:
             return [dict(row) for row in db.execute("""
