@@ -38,6 +38,7 @@
 - 在两个独立浏览器会话中登录管理员和普通用户。保持普通用户页面不刷新，停用后再次提交问题或打开历史会话，应收到停用提示。恢复后，原登录状态仍不可用；退出并重新登录后，可看到原有会话和引用。
 - 重置启用账号的密码后，旧登录状态与旧密码均不可用；用新密码登录后会话和引用不变。重置停用账号的密码不会自动恢复该账号。
 - 运行 `python -X utf8 evaluation/check_account_management.py` 可离线检查同一套回调和 SQLite 数据迁移。测试使用独立临时目录，不修改现有账号和知识库。
+- 可选浏览器验收需要本机 Chrome 和 Python Playwright（本次使用 1.64.1）。安装 `python -m pip install playwright` 后运行 `python -X utf8 evaluation/check_admin_recovery.py`，使用 Edge 时追加 `--channel msedge`。脚本启动临时 Gradio 服务和无头浏览器，验证损坏文件提示、重新上传、模拟导出失败及重试后的实际下载内容。临时账号、文档和日志独立于日常库，嵌入使用本地替身。
 
 ### 管理员数据看板
 
