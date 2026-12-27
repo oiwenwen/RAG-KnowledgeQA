@@ -5,6 +5,8 @@ import re
 import secrets
 import sqlite3
 import uuid
+from collections import Counter
+from datetime import datetime
 from html import escape
 from pathlib import Path
 
@@ -61,7 +63,7 @@ def logout():
         user_state: None, login_group: gr.update(visible=True), workspace: gr.update(visible=False),
         admin_panel: gr.update(visible=False, open=False), login_status: "尚未登录", password: "",
         chatbot: [], answer_stats: "", references: EMPTY_EVIDENCE, question: "",
-        session_state: uuid.uuid4().hex, evidence_history: [],
+        session_state: uuid.uuid4().hex, evidence_history: [], session_search: "", session_hint: "",
         evidence_choice: gr.update(choices=[], value=None), session_choice: gr.update(choices=[], value=None),
         search_query: "", search_scope: gr.update(choices=[("全部资料", "")], value=""), search_results: "",
         library_list: gr.update(choices=[], value=[]),
@@ -213,10 +215,39 @@ def answer_turn(question, user, session_id, history, evidence_history, selected=
     return history, evidence, stats, turns, gr.update(choices=choices, value=len(turns) - 1), session_choices(user, session_id)
 
 
-def session_choices(user, selected=None):
+def session_choices(user, selected=None, keyword=""):
     current_user(user)
-    rows = service.db.sessions(user["id"])
-    return gr.update(choices=[(session_title(r["question"]), r["session_id"]) for r in rows], value=selected)
+    rows = service.db.sessions(user["id"], keyword.strip())
+    titles = [session_title(row["question"]) for row in rows]
+    counts = Counter(titles)
+    labels = []
+    year = datetime.now().year
+    for title, row in zip(titles, rows):
+        if counts[title] > 1 and row["turns"] > 1:
+            title += " · " + session_title(row["last_question"])
+        moment = datetime.fromisoformat(row["created_at"]).astimezone()
+        stamp = moment.strftime("%m-%d %H:%M" if moment.year == year else "%Y-%m-%d")
+        labels.append(f"{title}\n{stamp} · {row['turns']} 问")
+    # Disambiguate even identical conversations from the same minute before filtering.
+    duplicates = Counter(labels)
+    seen = Counter()
+    choices = []
+    for label, row in zip(labels, rows):
+        seen[label] += 1
+        if duplicates[label] > 1:
+            label += f" · {seen[label]}"
+        if row["matches"]:
+            choices.append((label, row["session_id"]))
+    value = selected if any(key == selected for _, key in choices) else None
+    return gr.update(choices=choices, value=value)
+
+
+def filter_sessions(user, selected, keyword):
+    if not user:
+        return gr.skip(), gr.skip()
+    update = session_choices(user, selected, keyword)
+    hint = "" if update["choices"] else ("没有匹配的会话" if keyword.strip() else "提问后会话会保存在这里")
+    return update, gr.update(value=hint, visible=bool(hint))
 
 
 def session_title(question):
@@ -261,7 +292,7 @@ def select_evidence(index, turns, user):
 
 def clear_chat(user):
     return ([], EMPTY_EVIDENCE, "", [], gr.update(choices=[], value=None), uuid.uuid4().hex,
-            gr.update(value=None), "", library(user))
+            session_choices(user), "", library(user), "", "")
 
 
 def release_rows(user: dict):
@@ -514,7 +545,7 @@ def submit_question(question, user, session_id, selected):
     pending = [*history, {"role": "user", "content": question.strip()}]
     yield (pending, "正在核对资料…", "正在检索资料并生成回答…", gr.skip(),
            gr.update(interactive=False), gr.skip(), gr.update(value="", interactive=False),
-           gr.update(interactive=False))
+           gr.update(interactive=False), gr.skip(), gr.skip())
     try:
         result = answer_turn(question, user, session_id, history, turns, selected)
     except gr.Error as exc:
@@ -522,10 +553,10 @@ def submit_question(question, user, session_id, selected):
         yield (history, "可通过上方选择器回看已有引用。" if turns else EMPTY_EVIDENCE,
                f"{error}。已保留问题，可重新发送。", gr.skip(),
                gr.update(interactive=True), gr.skip(), gr.update(value=question, interactive=True),
-               gr.update(interactive=True))
+               gr.update(interactive=True), gr.skip(), gr.skip())
         return
     yield (*result[:4], dict(result[4], interactive=True), result[5],
-           gr.update(interactive=True), gr.update(interactive=True))
+           gr.update(interactive=True), gr.update(interactive=True), "", "")
 
 
 WORKSPACE_CSS = Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
@@ -565,6 +596,11 @@ with gr.Blocks(title="企业知识库") as demo:
                 with gr.Column(scale=3, min_width=0, elem_id="library"):
                     clear_btn = gr.Button("＋ 新建会话")
                     with gr.Accordion("我的会话", open=False):
+                        with gr.Row(elem_id="session-filter"):
+                            session_search = gr.Textbox(placeholder="搜索历史提问", label="搜索历史提问",
+                                                        container=False, min_width=0, interactive=True, max_lines=1)
+                            reset_filter = gr.Button("清除", scale=0, min_width=44, size="sm")
+                        session_hint = gr.Markdown(visible=False)
                         session_choice = gr.Radio(label="选择会话", show_label=False,
                                                   choices=[], elem_id="session-choice")
                     gr.Markdown("### 问答范围")
@@ -663,7 +699,12 @@ with gr.Blocks(title="企业知识库") as demo:
                     [user_state, login_group, workspace, admin_panel, login_status, chatbot, answer_stats]).success(
         library, user_state, library_list
     )
-    login_event.success(session_choices, user_state, session_choice)
+    session_inputs = [user_state, session_state, session_search]
+    session_outputs = [session_choice, session_hint]
+    login_event.success(filter_sessions, session_inputs, session_outputs)
+    session_search.change(filter_sessions, session_inputs, session_outputs,
+                         trigger_mode="always_last", show_progress="hidden", concurrency_id="chat-actions")
+    reset_filter.click(lambda: "", outputs=session_search, queue=False, show_progress="hidden")
     library_refresh.click(library, [user_state, library_list], library_list, concurrency_id="chat-actions")
     reset_scope.click(library, user_state, library_list, concurrency_id="chat-actions")
     library_list.change(scope_label, library_list, scope_status, show_progress="hidden")
@@ -679,11 +720,12 @@ with gr.Blocks(title="企业知识库") as demo:
     ask_inputs = [question, user_state, session_state, library_list]
     ask_outputs = [chatbot, references, answer_stats, evidence_history, evidence_choice]
     gr.on([ask_btn.click, question.submit], submit_question, ask_inputs,
-          [*ask_outputs, session_choice, question, ask_btn], show_progress="hidden",
+          [*ask_outputs, session_choice, question, ask_btn, session_search, session_hint], show_progress="hidden",
           concurrency_id="chat-actions", trigger_mode="once")
     evidence_choice.input(select_evidence, [evidence_choice, evidence_history, user_state], references,
                           concurrency_id="chat-actions")
-    clear_btn.click(clear_chat, user_state, [*ask_outputs, session_state, session_choice, question, library_list],
+    clear_btn.click(clear_chat, user_state, [*ask_outputs, session_state, session_choice, question, library_list,
+                                            session_search, session_hint],
                     concurrency_id="chat-actions")
     session_choice.input(open_session, [session_choice, user_state], [*ask_outputs, session_state, library_list],
                            concurrency_id="chat-actions")

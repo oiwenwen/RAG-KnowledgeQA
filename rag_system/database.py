@@ -313,14 +313,18 @@ class Database:
                 db.execute("INSERT INTO answer_scope(log_id,documents) VALUES (?,?)",
                            (cursor.lastrowid, json.dumps(scope, ensure_ascii=False)))
 
-    def sessions(self, user_id: int):
+    def sessions(self, user_id: int, keyword: str = ""):
         with self.connect() as db:
             return db.execute("""
-                SELECT q.session_id, q.question FROM question_logs q
-                JOIN (SELECT MIN(id) AS first_id, MAX(id) AS last_id
+                SELECT q.session_id, q.question, latest.question AS last_question,
+                       latest.created_at, s.turns, s.matches
+                FROM (SELECT MIN(id) AS first_id, MAX(id) AS last_id, COUNT(*) AS turns,
+                             MAX(CASE WHEN ? = '' THEN 1 ELSE instr(lower(question), lower(?)) END) AS matches
                       FROM question_logs WHERE user_id=? GROUP BY session_id) s
-                ON q.id=s.first_id ORDER BY s.last_id DESC
-            """, (user_id,)).fetchall()
+                JOIN question_logs q ON q.id=s.first_id
+                JOIN question_logs latest ON latest.id=s.last_id
+                ORDER BY s.last_id DESC
+            """, (keyword, keyword, user_id)).fetchall()
 
     def conversation(self, user_id: int, session_id: str):
         with self.connect() as db:

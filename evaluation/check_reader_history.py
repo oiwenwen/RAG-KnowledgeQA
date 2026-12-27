@@ -1,0 +1,74 @@
+"""Check saved sessions in an isolated browser using only simulated local data."""
+import argparse
+from contextlib import redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def seed(db):
+    db.create_user("reader", "reader-test-password", "user")
+    uid = db.authenticate("reader", "reader-test-password")["id"]
+    for key, topic in (("one", "交通费"), ("two", "发票")):
+        db.log_question(uid, key, "其他城市住宿报销上限是多少？", "每晚 500 元。", 5, [])
+        db.log_question(uid, key, f"{topic}怎么处理？", f"请核对{topic}规定。", 5, [])
+    db.log_question(uid, "three", "年假怎么申请？", "提前申请。", 5, [])
+
+
+def check(page):
+    page.get_by_placeholder("请输入用户名").fill("reader")
+    page.get_by_placeholder("请输入密码").fill("reader-test-password")
+    page.get_by_role("button", name="登录", exact=True).click()
+    page.get_by_text("我的会话", exact=True).click()
+    choices = page.locator("#session-choice label")
+    expect(choices).to_have_count(3)
+    labels = choices.all_inner_texts()
+    assert len(set(labels)) == 3 and "发票" in labels[1] and "交通费" in labels[2]
+    search = page.get_by_placeholder("搜索历史提问")
+    search.fill("交通费")
+    expect(choices).to_have_count(1)
+    choices.last.click()
+    expect(page.locator("#chat")).to_contain_text("核对交通费规定")
+    search.fill("不存在的提问")
+    expect(page.get_by_text("没有匹配的会话")).to_be_visible()
+    expect(page.locator("#chat")).to_contain_text("核对交通费规定")
+    page.locator("#library").get_by_role("button", name="清除").click()
+    expect(choices).to_have_count(3)
+    expect(choices.last.locator("input")).to_be_checked()
+    print("PASS: distinct titles, follow-up search, empty results and clear with selection preserved")
+
+
+def run(root, channel):
+    os.environ.update(RAG_DATA_DIR=str(root / "data"), GRADIO_TEMP_DIR=str(root / "gradio"),
+                      GRADIO_ANALYTICS_ENABLED="False", GRADIO_SHARE="False", NO_PROXY="*")
+    with redirect_stdout(StringIO()):
+        import app
+    assert app.service.db.path.parent == (root / "data").resolve()
+    seed(app.service.db)
+    try:
+        _, url, _ = app.demo.launch(server_name="127.0.0.1", share=False, prevent_thread_lock=True,
+                                   theme=app.THEME, css=app.WORKSPACE_CSS, footer_links=[], quiet=True)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel=channel, headless=True)
+            page = browser.new_page(viewport={"width": 1366, "height": 850}, locale="zh-CN")
+            page.set_default_timeout(8000)
+            page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url)
+                       else route.abort())
+            page.goto(url)
+            check(page)
+            browser.close()
+    finally:
+        app.demo.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--channel", choices=["chrome", "msedge"], default="chrome")
+    with TemporaryDirectory(prefix="rag-history-") as tmp:
+        run(Path(tmp), parser.parse_args().channel)

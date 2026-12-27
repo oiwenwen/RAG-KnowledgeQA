@@ -186,6 +186,15 @@ body.dark, .dark gradio-app { background: #10191f !important; }
 #composer button.primary { height: 40px; }
 #stats { min-height: 20px; }
 #session-choice, #evidence-choice, #document-choice { max-height: 225px; overflow: auto; }
+#session-filter { gap: 4px; align-items: center; flex-wrap: nowrap; }
+#session-filter textarea { font-size: 13px; padding: 7px 9px; background: var(--wash); border-radius: 8px; }
+#session-filter button { padding: 6px; font-size: 12px; }
+#session-choice label { border: 1px solid var(--edge); box-shadow: none; border-radius: 10px; }
+#session-choice label span { white-space: pre-line; font-size: 13px; line-height: 1.6; }
+#session-choice label:hover, #session-choice label:has(input:checked) {
+    background: var(--wash); border-color: var(--accent);
+}
+#session-choice label:has(input:checked) span { color: var(--accent) !important; }
 :is(#session-choice,#evidence-choice,#document-choice) label {
     width: 100%;
     box-sizing: border-box;
