@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import logging
 import re
 import shutil
 from threading import Lock
@@ -20,7 +21,7 @@ from rag_system.retrieval import RetrievalEngine, tokenize
 from rag_system.versions import compare_documents
 
 ABSTAIN_TEXT = "知识库中暂无足够依据回答这个问题。"
-SYSTEM_VERSION = "0.8.0"
+SYSTEM_VERSION = "0.9.0"
 
 
 class KnowledgeService:
@@ -161,14 +162,31 @@ class KnowledgeService:
         if not engine.chunks:
             return []
         q_vector = None
+        limit = settings.top_k if top_k is None else top_k
+        clause_vectors = []
         if mode != "bm25" or rerank:
             started = time.perf_counter()
-            q_vector = self.provider.embed_query(query)
+            if mode == "hybrid" and rerank and settings.hybrid_reranker == "coverage":
+                parts = engine.coverage_queries(query, limit, document_ids)
+                if parts:
+                    try:
+                        batch = self.provider.embed_documents([query, *parts])
+                        if len(batch) != 1 + len(parts):
+                            raise ValueError("分句向量数量不符")
+                        values = np.asarray(batch, dtype=np.float32)
+                        if (values.ndim != 2 or values.shape[1] != engine.vectors[1].d or not np.isfinite(values).all()
+                                or (np.linalg.norm(values, axis=1) == 0).any()):
+                            raise ValueError("分句向量无效")
+                        q_vector, *clause_vectors = batch
+                    except (RuntimeError, ValueError, TypeError, KeyError, TimeoutError) as exc:
+                        logging.getLogger(__name__).warning("分句嵌入失败，回退整句检索 (%s)", type(exc).__name__)
+            if q_vector is None:
+                q_vector = self.provider.embed_query(query)
             if timings is not None:
                 timings["query_embedding"] = (time.perf_counter() - started) * 1000
         started = time.perf_counter()
         results = engine.retrieve(query, q_vector, mode=mode, rerank=rerank,
-                                  top_k=settings.top_k if top_k is None else top_k,
+                                  top_k=limit, clause_vectors=clause_vectors,
                                   threshold=settings.similarity_threshold, document_ids=document_ids,
                                   reranker=settings.hybrid_reranker)
         if timings is not None:
@@ -386,7 +404,8 @@ clarify 必须额外提供 ambiguity（具体歧义点）、options（至少两�
         if user is not None:
             snapshots = [
                 {key: item.get(key) for key in ("document_id", "filename", "content", "page_number",
-                                                "sha256", "rerank_score", "cosine_score", "matched_codes")}
+                                                "sha256", "rerank_score", "cosine_score", "matched_codes",
+                                                "supplement_for_clause")}
                 | {"citation": number}
                 for number, item in enumerate(retrieved, 1)
                 if answer != ABSTAIN_TEXT and str(number) in cited

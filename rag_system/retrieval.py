@@ -19,6 +19,55 @@ def identifiers(text: str) -> list[str]:
     return list(dict.fromkeys((a + b + c).upper() for a, b, c in _IDENTIFIER.findall(text)))
 
 
+def question_clauses(query: str) -> list[str]:
+    parts = [part.strip() for part in re.split(r"[。？?！!；;]", query) if len(part.strip()) >= 4]
+    return parts[:4] if len(parts) > 1 else []
+
+
+def _cover_clauses(ranked, candidates, matrix, clause_vectors, leaders, top_k, threshold):
+    """Rescue a missing clause without widening the prompt or replacing the first result."""
+    parts = np.asarray(clause_vectors, dtype=np.float32)
+    if parts.shape != (len(leaders), matrix.shape[1]):
+        raise ValueError("分句向量数量或维度不一致")
+    norms = np.linalg.norm(parts, axis=1, keepdims=True)
+    if not np.isfinite(norms).all() or (norms == 0).any():
+        raise ValueError("无效分句向量")
+
+    # A fragment matching only a generic follow-up ("谁审批") is insufficient.
+    full = np.asarray([candidates[i]["cosine_score"] for i in ranked])
+    agreement = np.minimum(full[:, None], matrix[ranked] @ (parts / norms).T)
+    protected = {0}
+    proposed = {}
+    for number, support in enumerate(agreement.T, 1):
+        best_in = int(support[:top_k].argmax())
+        peak = float(support.max())
+        if peak < threshold:
+            continue
+        # If the best existing match also wins the clause's lexical search,
+        # preserve its context rather than adding a similar rule for another scope.
+        if support[best_in] >= threshold and ranked[best_in] in leaders[number - 1]:
+            protected.add(best_in)
+            continue
+        # Keep the original ranking on near ties, including minor embedding drift.
+        floor = max(threshold, peak - 0.01, float(support[best_in]) + 0.02)
+        if peak < floor:
+            if support[best_in] >= threshold:
+                protected.add(best_in)
+            continue
+        winner = int(np.argmax(support >= floor))
+        gain = float(support[winner] - support[best_in])
+        proposed[winner] = max(proposed.get(winner, (0, 0)), (gain, number))
+
+    extra = sorted(proposed, key=lambda pos: -proposed[pos][0])[:top_k - len(protected)]
+    if not extra:
+        return ranked
+    keep = list(range(top_k))
+    for pos, drop in zip(extra, (i for i in reversed(range(top_k)) if i not in protected)):
+        keep.remove(drop)
+        candidates[ranked[pos]]["supplement_for_clause"] = proposed[pos][1]
+    return [ranked[i] for i in keep + extra]
+
+
 def relative_scores(scores: dict[int, float], *, discount_common: bool = False) -> dict[int, float]:
     """Limit full-query bonuses when many candidates match the same terms."""
     positive = sorted((s for s in scores.values() if s > 0), reverse=True)
@@ -98,7 +147,7 @@ class RetrievalEngine:
                 for i, score in self.keyword.search(query, limit, allowed)]
 
     def _add_lexical_signals(self, query: str, candidates: dict[int, dict], limit: int,
-                             allowed: set[int] | None) -> None:
+                             allowed: set[int] | None) -> list[set[int]]:
         """Supplement the two recall lists. No extra embedding or generation calls."""
         lexical = relative_scores({i: r["bm25_score"] for i, r in candidates.items() if "bm25_score" in r},
                                   discount_common=True)
@@ -118,25 +167,36 @@ class RetrievalEngine:
                 row["code_score"] = min(1.0, row.get("code_score", 0.0) + 1 / len(matches))
 
         # Let a short follow-up clause compete even when the other clause dominates BM25.
-        parts = [p.strip() for p in re.split(r"[。？?！!；;]", query) if len(p.strip()) >= 4]
-        if len(parts) > 1:
-            for part in parts[:4]:
-                scores = relative_scores(dict(self.keyword.search(part, limit, allowed)))
-                for i, score in scores.items():
-                    row = candidates.setdefault(i, self.chunks[i].copy())
-                    row["clause_score"] = max(score, row.get("clause_score", 0.0))
-                    # A distinctive full-query leader also winning a separate clause is
-                    # stronger evidence than shared wording across a single topic.
-                    if score == 1.0 and row.get("bm25_rank") == 1 and row.get("lexical_score"):
-                        row["lexical_score"] = 1.0
+        leaders = []
+        for part in dict.fromkeys(question_clauses(query)):
+            scores = relative_scores(dict(self.keyword.search(part, limit, allowed)))
+            leaders.append({i for i, score in scores.items() if score == 1.0})
+            for i, score in scores.items():
+                row = candidates.setdefault(i, self.chunks[i].copy())
+                row["clause_score"] = max(score, row.get("clause_score", 0.0))
+                # Full-query and clause leaders agree.
+                if score == 1.0 and row.get("bm25_rank") == 1 and row.get("lexical_score"):
+                    row["lexical_score"] = 1.0
+        return leaders
+
+    def coverage_queries(self, query: str, top_k: int, document_ids=None) -> list[str]:
+        if top_k < 2 or len(self.chunks) <= top_k:
+            return []
+        if document_ids is not None:
+            count = sum(len(self.document_chunks.get(i, ())) for i in set(document_ids))
+            if count <= top_k:
+                return []
+        parts = list(dict.fromkeys(question_clauses(query)))
+        return parts if len(parts) > 1 else []
 
     def retrieve(self, query: str, query_vector: list[float] | None, *, mode: str = "hybrid",
                  rerank: bool = True, top_k: int = 5, threshold: float = 0.35,
-                 document_ids: list[str] | None = None, reranker: str = "balanced") -> list[dict]:
+                 document_ids: list[str] | None = None, reranker: str = "balanced",
+                 clause_vectors: list[list[float]] | None = None) -> list[dict]:
         if mode not in {"bm25", "vector", "hybrid"} or top_k < 1:
             raise ValueError("检索模式无效或结果数量小于 1")
-        if reranker not in {"balanced", "cosine"}:
-            raise ValueError("HYBRID_RERANKER 必须为 balanced 或 cosine")
+        if reranker not in {"coverage", "balanced", "cosine"}:
+            raise ValueError("HYBRID_RERANKER 必须为 coverage、balanced 或 cosine")
         allowed = None
         if document_ids is not None:
             allowed = set()
@@ -172,7 +232,7 @@ class RetrievalEngine:
             for rank, (score, idx) in enumerate(zip(scores[0], indexes[0]), 1):
                 candidates[int(idx)] = {**self.chunks[idx], "vector_score": float(score), "vector_rank": rank}
 
-        balanced = mode == "hybrid" and rerank and reranker == "balanced"
+        balanced = mode == "hybrid" and rerank and reranker in {"balanced", "coverage"}
         if mode in {"bm25", "hybrid"}:
             # Even top-1 needs a fifth lexical result, when available, to measure contrast.
             lexical_limit = max(5, candidate_count) if balanced else candidate_count
@@ -182,7 +242,7 @@ class RetrievalEngine:
                 record["bm25_rank"] = rank
 
         if balanced:
-            self._add_lexical_signals(query, candidates, lexical_limit, allowed)
+            leaders = self._add_lexical_signals(query, candidates, lexical_limit, allowed)
         ranked = list(candidates)
         if mode == "hybrid":
             for item in candidates.values():
@@ -202,5 +262,7 @@ class RetrievalEngine:
             # The combined score is for ordering only. Keep the semantic refusal gate unchanged.
             ranked = [idx for idx in ranked if candidates[idx]["cosine_score"] >= threshold]
             ranked.sort(key=lambda idx: candidates[idx]["rerank_score"], reverse=True)
+            if balanced and reranker == "coverage" and clause_vectors and 1 < top_k < len(ranked):
+                ranked = _cover_clauses(ranked, candidates, matrix, clause_vectors, leaders, top_k, threshold)
         return [candidates[idx] for idx in ranked[:top_k]]
 

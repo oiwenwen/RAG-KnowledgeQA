@@ -155,6 +155,8 @@ def render_sources(sources: list[dict] | None, answer: str, question: str) -> st
         metric = f"语义相似度 {score:.3f}" if score is not None else ""
         if source.get("matched_codes"):
             metric += " · 编号匹配 " + "、".join(markdown_text(code) for code in source["matched_codes"])
+        if source.get("supplement_for_clause"):
+            metric += " · 分句补充依据"
         sentence, terms = evidence_sentence(source["content"], answer, question)
         quote = f"> {highlight_sentence(sentence, terms)}"
         full_text = escape(source["content"]).replace("\n", "<br>")

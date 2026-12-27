@@ -67,7 +67,7 @@ python -X utf8 evaluation/run_evaluation.py --demo-corpus --modes bm25 --output 
 python -X utf8 evaluation/run_evaluation.py --demo-corpus --generate --output data/evaluation/demo-cloud.json
 ```
 
-第一条命令只做离线 BM25 检索。第二条需要配置百炼，比较向量、BM25、混合检索、旧余弦重排及新混合重排，并统计答复关键词、拒答及引用。报告记录题集和资料指纹、模型配置、证据覆盖及耗时。引用证据覆盖按实际引用的片段是否包含标注条款计算，结论与条款的支持关系仍需人工核对。直接运行 `python evaluation/run_evaluation.py` 可评测当前知识库。
+第一条命令只做离线 BM25 检索。第二条需要配置百炼，比较向量、BM25、混合检索、余弦重排、混合重排及分句补充六种策略，并统计答复关键词、拒答及引用。报告记录题集和资料指纹、模型配置、证据覆盖及耗时。引用证据覆盖按实际引用的片段是否包含标注条款计算，结论与条款的支持关系仍需人工核对。直接运行 `python evaluation/run_evaluation.py` 可评测当前知识库。
 
 独立检索评测可使用 RGB 作者发布的中文 `zh_refine.json`。下载文件到本项目的 `data/rgb-zh-refine.json` 后运行以下命令。数据许可为 CC BY-NC-SA 4.0。 [RGB 数据与许可](https://github.com/chen700564/RGB) · [论文](https://doi.org/10.1609/AAAI.V38I16.29728)
 
@@ -91,9 +91,18 @@ python -X utf8 evaluation/run_rgb_retrieval.py data/rgb-zh-refine.json --compare
 - 带缓存或 RGB 抽样的命令首次会将对应问题及正文发送给百炼做嵌入，请仅使用公开或模拟数据。向量缓存位于 `data/evaluation/embeddings.sqlite3`，按端点、模型名与文本区分。模型同名升级时如需重新测量，先将缓存文件改名。缓存运行仅比较本地检索耗时。
 - RGB 对照按题号字符串的 SHA-256 升序取前 N 题，每题保持其原有候选池。原有离线命令不请求模型。指标口径与实测记录见 [扩展评测说明](evaluation/enterprise/README.md)。
 
+另有 [10 道复合问题回归题](evaluation/enterprise/verification.jsonl)，不计入上面的 127 题。下列命令分别复测 12 道跨文件挑战题和这 10 道新题。两种检索策略共用一批向量，生成只运行当前配置的策略，每题一次。运行前请配置百炼。
+
+```powershell
+python -X utf8 evaluation/run_evaluation.py --enterprise challenge --generate --modes hybrid_rerank clause_coverage --output data/evaluation/challenge.json
+python -X utf8 evaluation/run_evaluation.py --expanded-corpus --questions evaluation/enterprise/verification.jsonl --generate --modes hybrid_rerank clause_coverage --output data/evaluation/verification.json
+```
+
 ### 问答重排序与回退
 
-0.7.0 默认使用 `HYBRID_RERANKER=balanced`。在原有语义门槛之上，优先考虑有辨识度的关键词、完整型号和复合问题中的分句。引用显示原始语义相似度与匹配编号，综合排序分只用于决定顺序。旧引用快照仍可读。若需对照旧问答流程，在 `.env` 设置 `HYBRID_RERANKER=cosine` 后重启，改回 `balanced` 或移除该项即可恢复。无需重新入库。
+0.9.0 默认使用 `HYBRID_RERANKER=coverage`。连续问几个问题时，建议用问号或分号隔开。若检索范围内的片段多于返回上限，系统可把整题和最多四个分句放在同一次嵌入请求中，核对各小问是否有依据。符合补充条件的资料会在引用中标注“分句补充依据”。原始相似度、匹配编号和历史引用仍可查看。分句会增加嵌入文本量，正常情况下不增加生成请求次数。
+
+若 `.env` 已设置 `HYBRID_RERANKER=balanced`，仍沿用 0.8.0 的混合重排。改为 `coverage` 或删除该项后重启即可启用新版。设为 `cosine` 可对照早期的余弦重排。切换策略无需重新入库。
 
 每次关键改动、排错及实测数据见 [研发记录](evaluation/development-log.md)。
 

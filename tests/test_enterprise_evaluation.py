@@ -25,6 +25,10 @@ def test_enterprise_corpus_and_annotations():
     combined = [json.loads(line) for line in question_data("all", None).splitlines()]
     assert {q["id"]: q for q in all_questions} == {q["id"]: q for q in combined}
     assert len(combined) == 127
+    verification = [json.loads(line) for line in (ENTERPRISE / "verification.jsonl").read_text("utf8").splitlines()]
+    assert len(verification) == 10
+    assert len({r["question"] for r in combined + verification}) == 137
+    validate_labels(combined + verification, engine.chunks)
     validate_labels(all_questions, engine.chunks)
     with pytest.raises(ValueError, match="标注原文"):
         validate_labels(all_questions, [])
@@ -74,3 +78,4 @@ def test_rgb_sample_reuses_offline_protocol_and_is_order_independent(monkeypatch
         assert row == rgb.evaluate_case(records[row["id"]], 2)
     assert rgb.summarize(results["vector"])["hit_rate_at_1"] == 1
     assert rgb.summarize(results["hybrid_rerank"])["conflicting_passages"] == 3
+    assert results["clause_coverage"] == results["hybrid_rerank"]

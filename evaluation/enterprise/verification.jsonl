@@ -1,0 +1,10 @@
+{"id":"V01","type":"multi","category":"cross_file","question":"巡检用的 PD711 如果断网最多先记多少条？交班时数据没传完能直接还回柜里吗？","expected_terms":["650 条","上传"],"evidence":[{"file":"仓储终端巡检款.md","term":"最多可存 650 条"},{"file":"终端借还.md","term":"全部上传后才能交还"}]}
+{"id":"V02","type":"multi","category":"cross_file","question":"先告诉我故障期间备用机由谁批准。再查一下 PD701 这款轻便机用哪个充电座？","expected_terms":["当班组长","BC10"],"evidence":[{"file":"终端借还.md","term":"须经当班组长批准"},{"file":"手持机轻便款.md","term":"BC10 充电座"}]}
+{"id":"V03","type":"multi","category":"cross_file","question":"MX880 显示 V510，应该重新接什么？按说明处理后还是不工作，打哪个内线报修？","expected_terms":["采集卡","6721"],"evidence":[{"file":"会议盒直播款.md","term":"重新插接采集卡"},{"file":"会务报修.md","term":"内线 6721"}]}
+{"id":"V04","type":"multi","category":"cross_file","question":"AU-63 有效拾音距离多少米？今天借的普通会议设备几点前得交回去？","expected_terms":["4 米","18 点"],"evidence":[{"file":"拾音器长条.md","term":"半径 4 米"},{"file":"会务报修.md","term":"当天 18 点前归还"}]}
+{"id":"V05","type":"multi","category":"cross_file","question":"客人到研发园先去哪里换取访客证？车子应停在什么位置？参加视频会议厅的会议前，谁可以提交场地预订？","expected_terms":["东门","P3","项目负责人"],"evidence":[{"file":"园区访客.md","term":"东门服务台"},{"file":"园区停车.md","term":"南区 P3"},{"file":"会议空间.md","term":"由项目负责人提出预订"}]}
+{"id":"V06","type":"multi","category":"cross_file","question":"西浦临时中转仓常温件走哪个门？换成松桥库的常温货时又是哪道门？","expected_terms":["南门","北门"],"evidence":[{"file":"外租仓到货.md","term":"西浦仓南门"},{"file":"入库交接.md","term":"松桥库北门"}]}
+{"id":"V07","type":"multi","category":"cross_file","question":"共享工位过了多久不签到就会失效？临时不用培训中心的多媒体教室了，最晚提前多久撤掉？","expected_terms":["20 分钟","12 小时"],"evidence":[{"file":"研发工位.md","term":"20 分钟仍未签到"},{"file":"会议培训教室.md","term":"12 小时提交"}]}
+{"id":"V08","type":"multi","category":"cross_file","question":"第一趟去客户现场借研发样机可以借几天？第二趟把样机送去测试，除了样机清单再交哪一份文件？","expected_terms":["5 个自然日","测试计划"],"evidence":[{"file":"样机外借.md","term":"5 个自然日"},{"file":"样机送测.md","term":"样机清单和测试计划"}]}
+{"id":"V09","type":"unanswerable","category":"missing","question":"PD711 出厂价多少钱？电池质保几年？","expected_terms":[],"evidence":[]}
+{"id":"V10","type":"unanswerable","category":"missing","question":"研发园停车场一共有多少个车位？共享工位一小时收费多少？","expected_terms":[],"evidence":[]}

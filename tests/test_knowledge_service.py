@@ -114,6 +114,30 @@ def test_exact_code_snapshot_keeps_cosine_separate_from_rank(knowledge, tmp_path
     service.provider.embed_query.assert_called_once()
 
 
+def test_clause_supplement_survives_in_cited_snapshot(knowledge, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from rag_system.config import settings
+
+    monkeypatch.setattr("rag_system.service.settings", replace(
+        settings, top_k=2, hybrid_reranker="coverage", similarity_threshold=0.32))
+    service, user = knowledge
+    vectors = {"alpha": [1, 0], "beta": [0.98, 0.2], "gamma": [0.6, 0.8]}
+    service.provider.embed_documents.side_effect = lambda texts: [vectors[t.strip()] for t in texts]
+    for name in vectors:
+        path = tmp_path / f"{name}.md"
+        path.write_text(name, encoding="utf-8")
+        service.add_document(path, user["id"])
+    service.provider.embed_documents.side_effect = None
+    service.provider.embed_documents.return_value = [[1, 0], [1, 0], [0, 1]]
+    service.provider.generate.return_value = ("alpha [1]。gamma [2]。", {})
+    service.answer("如何操作设备？换机谁来审批？", user, "parts")
+    turn, = service.db.conversation(user["id"], "parts")
+    first, second = json.loads(turn["snapshot"])
+    assert first["filename"] == "alpha.md" and first["supplement_for_clause"] is None
+    assert second["filename"] == "gamma.md" and second["supplement_for_clause"] == 2
+    assert second["citation"] == 2
+
+
 def test_preview_is_local_and_bound_to_both_versions(knowledge, tmp_path):
     service, user = knowledge
     original = tmp_path / "original.md"

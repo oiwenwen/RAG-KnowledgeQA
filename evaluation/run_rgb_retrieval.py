@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 from evaluation.embedding_cache import cached_vectors
 from evaluation.run_evaluation import MODES, retrieve_mode
 from rag_system.config import settings
-from rag_system.retrieval import KeywordIndex, RetrievalEngine
+from rag_system.retrieval import KeywordIndex, RetrievalEngine, question_clauses
 from rag_system.service import KnowledgeService, SYSTEM_VERSION
 
 
@@ -54,7 +54,7 @@ def compare_sample(records, count, top_k, offset=0):
     sample = ordered[offset:offset + count]
     pools = [(r["query"], *candidate_pool(r)) for r in sample]
     texts = list(dict.fromkeys(t for query, pool, _, meta in pools if "skipped" not in meta
-                               for t in [query, *pool]))
+                               for t in [query, *pool, *question_clauses(query)]))
     vectors = dict(zip(texts, cached_vectors(texts)))
     rows = {mode: [] for mode in MODES}
     for query, candidates, relevant, details in pools:
@@ -64,8 +64,9 @@ def compare_sample(records, count, top_k, offset=0):
             continue
         normalized = KnowledgeService._normalize([vectors[t] for t in candidates])
         engine = RetrievalEngine([{"content": t, "vector": v} for t, v in zip(candidates, normalized)])
+        parts = [vectors[t] for t in engine.coverage_queries(query, top_k)]
         for mode in MODES:
-            ranked = retrieve_mode(engine, query, vectors[query], mode, top_k)
+            ranked = retrieve_mode(engine, query, vectors[query], mode, top_k, parts)
             rows[mode].append(score(details, relevant, [r["content"] for r in ranked]))
     return rows
 

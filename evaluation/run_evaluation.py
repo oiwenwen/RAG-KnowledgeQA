@@ -21,7 +21,8 @@ from rag_system.service import ABSTAIN_TEXT, SYSTEM_VERSION, KnowledgeService
 from evaluation.embedding_cache import cached_vectors
 
 
-MODES = ("vector", "bm25", "hybrid", "legacy_cosine", "hybrid_rerank")
+RERANKERS = {"legacy_cosine": "cosine", "hybrid_rerank": "balanced", "clause_coverage": "coverage"}
+MODES = ("vector", "bm25", "hybrid", *RERANKERS)
 ENTERPRISE = ROOT / "evaluation" / "enterprise"
 QUESTION_SETS = {
     "original": ROOT / "evaluation" / "questions.jsonl",
@@ -93,12 +94,12 @@ def validate_labels(questions, chunks):
             raise ValueError(f"标注原文在当前切分结果中不完整 {item['id']}")
 
 
-def retrieve_mode(engine, question, vector, mode, top_k):
-    rerank = mode in ("legacy_cosine", "hybrid_rerank")
+def retrieve_mode(engine, question, vector, mode, top_k, clause_vectors=None):
+    rerank = mode in RERANKERS
     return engine.retrieve(
         question, vector, mode="hybrid" if rerank else mode,
         rerank=rerank, top_k=top_k, threshold=settings.similarity_threshold,
-        reranker="cosine" if mode == "legacy_cosine" else "balanced",
+        reranker=RERANKERS.get(mode, "balanced"), clause_vectors=clause_vectors,
     )
 
 
@@ -150,17 +151,26 @@ def evaluate(questions, engine, service, modes, generate, query_vectors=None) ->
     needs_vector = any(mode != "bm25" for mode in modes)
 
     for idx, question in enumerate(questions, 1):
+        text = question["question"]
+        parts = engine.coverage_queries(text, settings.top_k) if "clause_coverage" in modes else []
         vector = None
+        clause_vectors = []
         embed_ms = 0.0
         if query_vectors is not None:
-            vector = query_vectors[idx - 1]
+            vector = query_vectors[text]
+            clause_vectors = [query_vectors[part] for part in parts]
         elif needs_vector:
             started = time.perf_counter()
-            vector = service.provider.embed_query(question["question"])
+            if parts:
+                vector, *clause_vectors = service.provider.embed_documents([text, *parts])
+                if len(clause_vectors) != len(parts):
+                    raise ValueError("分句向量返回数量不符")
+            else:
+                vector = service.provider.embed_query(text)
             embed_ms = (time.perf_counter() - started) * 1000
         for mode in outputs:
             started = time.perf_counter()
-            results = retrieve_mode(engine, question["question"], vector, mode, settings.top_k)
+            results = retrieve_mode(engine, text, vector, mode, settings.top_k, clause_vectors)
             local_ms = (time.perf_counter() - started) * 1000
             coverage, reciprocal_rank = evidence_coverage(results, question)
             first, _ = evidence_coverage(results[:1], question)
@@ -168,6 +178,7 @@ def evaluate(questions, engine, service, modes, generate, query_vectors=None) ->
             outputs[mode].append({
                 "id": question["id"], "type": question["type"],
                 "category": question.get("category", question["type"]),
+                "clause_count": len(parts) if mode == "clause_coverage" else 0,
                 "hit_at_1": first > 0 if first is not None else None,
                 "evidence_recall": coverage, "evidence_mrr": reciprocal_rank,
                 "all_evidence_hit": coverage == 1.0 if coverage is not None else None,
@@ -175,7 +186,7 @@ def evaluate(questions, engine, service, modes, generate, query_vectors=None) ->
                 "local_retrieval_ms": round(local_ms, 3),
                 "retrieved": [{key: row[key] for key in (
                     "filename", "ordinal", "page_number", "cosine_score", "lexical_score",
-                    "matched_codes", "code_score", "clause_score", "rerank_score",
+                    "matched_codes", "code_score", "clause_score", "rerank_score", "supplement_for_clause",
                 ) if key in row} for row in results],
             })
         if generate:
@@ -193,7 +204,7 @@ def evaluate(questions, engine, service, modes, generate, query_vectors=None) ->
         answerable = [r for r in generation_results if r["type"] != "unanswerable"]
         unanswerable = [r for r in generation_results if r["type"] == "unanswerable"]
         result["generation_summary"] = {
-            "mode": "legacy_cosine" if settings.hybrid_reranker == "cosine" else "hybrid_rerank",
+            "mode": next(k for k, v in RERANKERS.items() if v == settings.hybrid_reranker),
             "answer_term_accuracy": average(answerable, "answer_correct_by_terms"),
             "citation_valid_rate": average(answerable, "citation_valid"),
             "cited_evidence_recall": average(answerable, "cited_evidence_recall"),
@@ -211,6 +222,8 @@ def main() -> None:
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     corpus = parser.add_mutually_exclusive_group()
     corpus.add_argument("--demo-corpus", action="store_true", help="use the bundled, isolated demo documents")
+    corpus.add_argument("--expanded-corpus", action="store_true",
+                        help="use expanded documents with an explicit --questions file")
     corpus.add_argument("--enterprise", choices=(*QUESTION_SETS, "all"),
                         help="use expanded documents with one question set or all 127 questions")
     parser.add_argument("--cache-embeddings", action="store_true",
@@ -219,7 +232,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "evaluation_results.json")
     args = parser.parse_args()
 
-    bundled = bool(args.demo_corpus or args.enterprise)
+    bundled = bool(args.demo_corpus or args.enterprise or args.expanded_corpus)
+    if args.expanded_corpus and not args.questions:
+        parser.error("--expanded-corpus requires --questions")
     if args.enterprise and args.questions:
         parser.error("--enterprise selects a fixed set of questions")
     if args.cache_embeddings and (not bundled or args.questions or args.generate):
@@ -235,15 +250,17 @@ def main() -> None:
         started = time.perf_counter()
         query_vectors = None
         if bundled:
-            service, engine = prepare_demo(directory, expanded=bool(args.enterprise))
-            if not args.questions:
+            service, engine = prepare_demo(directory, expanded=not args.demo_corpus)
+            if not args.questions or args.expanded_corpus:
                 validate_labels(questions, engine.chunks)
             if args.cache_embeddings and needs_provider:
                 texts = [row["content"] for row in engine.chunks] + [q["question"] for q in questions]
+                if "clause_coverage" in args.modes:
+                    texts.extend(part for q in questions for part in engine.coverage_queries(q["question"], settings.top_k))
                 vectors = cached_vectors(texts)
                 for row, value in zip(engine.chunks, KnowledgeService._normalize(vectors[:len(engine.chunks)])):
                     row["vector"] = value
-                query_vectors = vectors[len(engine.chunks):]
+                query_vectors = dict(zip(texts[len(engine.chunks):], vectors[len(engine.chunks):]))
         else:
             service = KnowledgeService()
             engine = service.retrieval_engine()
@@ -264,7 +281,7 @@ def main() -> None:
         result["configuration"] = {
             "system_version": SYSTEM_VERSION,
             "questions_sha256": hashlib.sha256(questions_data).hexdigest(),
-            "question_count": len(questions), "corpus": "enterprise" if args.enterprise else "demo" if bundled else "workspace",
+            "question_count": len(questions), "corpus": "demo" if args.demo_corpus else "enterprise" if bundled else "workspace",
             "split": args.enterprise, "cached_embeddings": query_vectors is not None,
             "documents": [{"filename": name, "sha256": digest} for name, digest in documents],
             "chunk_count": len(engine.chunks), "top_k": settings.top_k,
