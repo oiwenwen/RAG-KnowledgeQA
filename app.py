@@ -712,5 +712,11 @@ if __name__ == "__main__":
                          (salt, digest))
         print(f"admin 新密码：{new_secret}")
     else:
-        demo.launch(inbrowser=True, server_name="127.0.0.1", theme=THEME, css=WORKSPACE_CSS, footer_links=[])
+        from rag_system.startup import local_startup
+
+        with local_startup():
+            demo.launch(inbrowser=True, server_name="127.0.0.1", theme=THEME, css=WORKSPACE_CSS,
+                        footer_links=[], prevent_thread_lock=True)
+        if demo.is_running:
+            demo.block_thread()
 
