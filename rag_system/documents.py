@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from zipfile import BadZipFile
 
 from docx import Document as WordDocument
+from docx.opc.exceptions import OpcError
 from docx.table import Table
+from lxml.etree import XMLSyntaxError
 from pypdf import PdfReader
+from pypdf.errors import DependencyError, FileNotDecryptedError, PyPdfError
 
 from rag_system.config import settings
 
@@ -32,7 +36,10 @@ def read_text(path: Path) -> str:
 
 def word_text(path: Path) -> str:
     blocks = []
-    for item in WordDocument(str(path)).iter_inner_content():
+    # Own the handle so a broken ZIP cannot keep the staged file locked on Windows.
+    with path.open("rb") as stream:
+        document = WordDocument(stream)
+    for item in document.iter_inner_content():
         if isinstance(item, Table):
             for row in item.rows:
                 cells = {cell._tc: cell.text for cell in row.cells}
@@ -46,15 +53,26 @@ def document_pages(path: Path) -> list[tuple[str, int | None]]:
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED:
         raise ValueError(f"不支持的格式：{suffix or '无扩展名'}")
-    if suffix in {".txt", ".md"}:
-        pages = [(read_text(path), None)]
-    elif suffix == ".pdf":
-        reader = PdfReader(str(path))
-        pages = [(page.extract_text() or "", i + 1) for i, page in enumerate(reader.pages)]
-    else:
-        pages = [(word_text(path), None)]
-
-    return pages
+    try:
+        if suffix in {".txt", ".md"}:
+            return [(read_text(path), None)]
+        if suffix == ".pdf":
+            try:
+                with path.open("rb") as stream:
+                    reader = PdfReader(stream)
+                    return [(page.extract_text() or "", i + 1) for i, page in enumerate(reader.pages)]
+            except FileNotDecryptedError as exc:
+                raise ValueError("PDF 需要密码，请提供获准使用的无密码版本。") from exc
+            except DependencyError as exc:
+                raise ValueError("当前环境不支持此 PDF 的加密格式，请提供获准使用的无密码版本。") from exc
+            except (PyPdfError, ValueError, KeyError, NotImplementedError) as exc:
+                raise ValueError("无法解析 PDF，请检查文件是否完整，或重新导出为 PDF 后上传。") from exc
+        try:
+            return [(word_text(path), None)]
+        except (OpcError, BadZipFile, XMLSyntaxError, KeyError, ValueError) as exc:
+            raise ValueError("无法解析 DOCX，请在 Word 或 WPS 中打开并另存为 DOCX 后上传。") from exc
+    except OSError as exc:
+        raise ValueError("无法读取文件，请确认文件存在且可读后重试。") from exc
 
 
 def parse_document(path: Path) -> list[tuple[str, int | None]]:
